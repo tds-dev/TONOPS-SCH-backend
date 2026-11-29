@@ -11,6 +11,7 @@ from app.models.masters import (  # noqa: F401
     ResourceGroup,
     ProductProcess,
     ProductProcessResource,
+    ProductProcessGroupResource,
     Location,
     Worker,
     WorkerSkillMap,

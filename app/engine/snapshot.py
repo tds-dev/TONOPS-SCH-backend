@@ -100,7 +100,7 @@ def build_problem(db: Session, plan: Plan, scope: str = "FULL") -> Problem:
     )
     task_rows = db.scalars(select(Task).where(*task_filter)).all()
     # 画面表示・自動計算・手動編集の検証で、同じ最新マスタの条件を利用する。
-    conditions = build_task_conditions(db, task_rows)
+    conditions = build_task_conditions(db, task_rows, use_process_group_resources=False)
     if conditions.errors:
         # 工程の抜けた不完全な作業一覧から、実行可能に見える計画を作らない。
         raise HTTPException(422, " ".join(conditions.errors))

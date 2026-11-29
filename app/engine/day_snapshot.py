@@ -34,6 +34,7 @@ from app.models.transactions import Order, Plan, PlanAssignment, Task
 from app.services.calendar_service import calendar_specs
 from app.services.task_conditions import TaskWeekdayRestriction
 from app.services.product_validation import validate_weekday_settings
+from app.services.process_group_resource_service import load_process_group_resources
 from app.services.worktime import ExceptionSpec, WorkSpec, expand_working_time
 
 # 出荷日逆算・期間外ロックの変換に使う計画前後の稼働日展開バッファ（暦日）。
@@ -285,11 +286,23 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
     for ppid in skill_workers:
         skill_workers[ppid].sort()
 
-    # ---- 工程リソース候補（M_ProductProcessResources：登録がある工程のみリソースを割り当てる）
+    # ---- 設備候補は製品×工程区分で共有し、未登録の区分は設備不要とする。
+    group_resources: dict[tuple[int, int], list[int]] = {}
+    product_ids = {pp.ProductID for pp in processes.values()}
+    for key, candidates in load_process_group_resources(db, product_ids).items():
+        dest = group_resources.setdefault(key, [])
+        for candidate in candidates:
+            targets = [candidate.ResourceID] if candidate.ResourceID is not None else group_members.get(candidate.ResourceGroupID, [])
+            for rid in targets:
+                if rid in resources and rid not in dest:
+                    dest.append(rid)
+
+    # 区分未指定の既存工程だけは、従来の工程単位の設定を維持する。
     process_requires_resource: set[int] = set()
     process_resources: dict[int, list[int]] = {}
-    if processes:
-        for batch in chunks(processes):
+    ungrouped = [pp.ProductProcessID for pp in processes.values() if pp.ProcessGroupID is None]
+    if ungrouped:
+        for batch in chunks(ungrouped):
             for ppr in db.scalars(
                 select(ProductProcessResource)
                 .where(ProductProcessResource.ProductProcessID.in_(batch))
@@ -305,6 +318,12 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
                 for rid in targets:
                     if rid in resources and rid not in dest:
                         dest.append(rid)
+
+    for pp in processes.values():
+        key = (pp.ProductID, pp.ProcessGroupID)
+        if key in group_resources:
+            process_requires_resource.add(pp.ProductProcessID)
+            process_resources[pp.ProductProcessID] = group_resources[key]
 
     # ---- 前回の割付（自計画優先、なければ元計画）
     def assignments_of(plan_id: int | None) -> dict[int, PlanAssignment]:

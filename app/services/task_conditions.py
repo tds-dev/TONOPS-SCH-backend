@@ -7,12 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.db import chunks
-from app.models.masters import ProductProcess
+from app.models.masters import Location, ProductProcess
 from app.models.transactions import Order, Task
 from app.services.product_validation import validate_weekday_settings
+from app.services.process_group_resource_service import load_process_group_resources
 
 
-# タスクに使える設備候補。option_idは保存行ではなく、元の工程設備候補のID。
+# タスクに使える設備候補。option_idは参照した工程または工程区分の候補ID。
 @dataclass
 class TaskOption:
     # 元の候補と、個別設備または設備グループの識別番号。
@@ -86,7 +87,9 @@ def option_duration(setup: int | None, fixed: int | None, processing_minutes: fl
 
 
 # 最新の製品工程をまとめて読み込み、タスク用テーブルへの複製を行わず条件を作る。
-def build_task_conditions(db: Session, tasks: list[Task]) -> TaskConditions:
+def build_task_conditions(
+    db: Session, tasks: list[Task], *, use_process_group_resources: bool | None = None
+) -> TaskConditions:
     # 呼出し元が指定したタスクだけに候補・関係を返す。
     result = TaskConditions(options={task.TaskID: [] for task in tasks})
     if not tasks:
@@ -111,6 +114,17 @@ def build_task_conditions(db: Session, tasks: list[Task]) -> TaskConditions:
         for process in rows:
             processes[process.ProductProcessID] = process
             by_product.setdefault(process.ProductID, []).append(process)
+
+    # 詳細画面は所属拠点のモードで候補を選び、分単位計算の呼出し元はFalseを明示する。
+    day_location_ids: set[int] = set()
+    if use_process_group_resources is None:
+        for batch in chunks({order.LocationID for order in orders.values()}):
+            day_location_ids.update(db.scalars(select(Location.LocationID).where(
+                Location.LocationID.in_(batch), Location.LocationTimeUnit == "DAY",
+            )))
+    group_candidates = load_process_group_resources(db, set(by_product)) if (
+        use_process_group_resources is True or day_location_ids
+    ) else {}
 
     # 完了済み・対象外の作業も含めて生成済み工程を確認し、未生成の工程だけを区別する。
     generated: dict[int, set[int]] = {}
@@ -146,14 +160,21 @@ def build_task_conditions(db: Session, tasks: list[Task]) -> TaskConditions:
             setup_minutes=process.SetupMinutes or 0,
         )
         result.timings[task.TaskID] = timing
+        # 区分未指定の工程は既存の工程候補を維持し、区分指定済みは共有候補だけを使う。
+        shared = process.ProcessGroupID is not None and (
+            use_process_group_resources is True or order.LocationID in day_location_ids
+        )
+        candidates = group_candidates.get((process.ProductID, process.ProcessGroupID), []) if shared else sorted(
+            process.resources, key=lambda row: row.ProductProcessResourceID,
+        )
         result.options[task.TaskID] = [
             TaskOption(
-                option_id=candidate.ProductProcessResourceID,
+                option_id=candidate.ProductProcessGroupResourceID if shared else candidate.ProductProcessResourceID,
                 resource_id=candidate.ResourceID, resource_group_id=candidate.ResourceGroupID,
                 duration_min=timing.duration_min,
                 setup_minutes=timing.setup_minutes,
             )
-            for candidate in sorted(process.resources, key=lambda row: row.ProductProcessResourceID)
+            for candidate in candidates
         ]
 
     # 工程番号で隣り合う工程だけを結ぶ。対象外・未生成の中間工程を飛び越えて結ばない。

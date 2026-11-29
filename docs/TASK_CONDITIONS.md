@@ -1,14 +1,14 @@
 <!-- 製品マスタから計算時にタスク条件を作る構成と、DB再作成・動作確認の手順。 -->
 # タスクの設備候補・前後関係を製品マスタから組み立てる
 
-2026-11-18更新。
+2026-11-27更新。日単位の設備候補は`M_ProductProcessGroupResources`を製品×工程区分で参照する。分単位と区分未指定の既存工程は従来の工程候補を使用する。画面・移行手順は[製品×工程区分の設備候補](PROCESS_GROUP_RESOURCES.md)を参照。
 
 ## 変更前と変更後
 
 | 対象 | 変更前 | 変更後 |
 |---|---|---|
 | タスク本体 | T_Tasksへ保存 | TaskID・作業状態・割付・実績の参照を保持。作業番号・集約指定・進捗率・属性は廃止 |
-| 設備候補 | T_TaskResourceOptionsへ複製 | テーブルを廃止。M_ProductProcessResourcesから取得 |
+| 設備候補 | T_TaskResourceOptionsへ複製 | 複製テーブルを廃止。日単位はM_ProductProcessGroupResources、分単位はM_ProductProcessResourcesから取得 |
 | 所要時間 | タスク生成時に計算して保存 | 現在のオーダー数量とM_ProductProcessesの時間3項目から利用時に計算 |
 | 前後関係 | T_TaskDependenciesへ保存 | テーブルを廃止。同じ製品の隣接工程をFSで結ぶ |
 | 工程間の待ち時間 | タスク生成時に複製 | 前工程のMinLagAfterMin・MaxLagAfterMinを利用時に参照 |

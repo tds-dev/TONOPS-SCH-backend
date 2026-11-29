@@ -6,7 +6,9 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.masters import Location, ProcessGroup, Product, ProductProcess, Resource, ResourceGroup
+from app.models.masters import (
+    Location, ProcessGroup, Product, ProductProcess, ProductProcessGroupResource, Resource, ResourceGroup,
+)
 
 
 # 部分更新では未送信の項目を元の保存値で補う。
@@ -143,7 +145,11 @@ def validate_product_process_resource_write(db: Session, original: Any, values: 
     product = db.get(Product, process.ProductID) if process is not None else None
     if product is None or product.DeleteFlag:
         raise HTTPException(422, "有効な製品工程を指定してください。")
-    # 設備とグループは排他的に指定し、製品と同じ拠点の有効な候補だけを許可する。
+    _validate_resource_scope(db, product, original, values)
+
+
+# 工程・工程区分の両方で、同じ拠点の設備かグループを一方だけ指定する。
+def _validate_resource_scope(db: Session, product: Product, original: Any, values: dict[str, Any]) -> None:
     resource_id = _value(original, values, "ResourceID")
     group_id = _value(original, values, "ResourceGroupID")
     if (resource_id is None) == (group_id is None):
@@ -151,6 +157,34 @@ def validate_product_process_resource_write(db: Session, original: Any, values: 
     target = db.get(Resource, resource_id) if resource_id is not None else db.get(ResourceGroup, group_id)
     if target is None or target.DeleteFlag or target.LocationID != product.LocationID:
         raise HTTPException(422, "製品と同じ拠点の有効なリソースかグループを指定してください。")
+
+
+# 製品×工程区分の所属を固定し、同じ設備候補の重複登録を防ぐ。
+def validate_product_process_group_resource_write(db: Session, original: Any, values: dict[str, Any]) -> None:
+    product_id = _value(original, values, "ProductID")
+    process_group_id = _value(original, values, "ProcessGroupID")
+    if original is not None and (product_id, process_group_id) != (original.ProductID, original.ProcessGroupID):
+        raise HTTPException(422, "登録済み実行候補の製品・工程区分は変更できません。")
+    product = db.get(Product, product_id) if product_id is not None else None
+    group = db.get(ProcessGroup, process_group_id) if process_group_id is not None else None
+    if product is None or product.DeleteFlag or group is None or group.DeleteFlag:
+        raise HTTPException(422, "有効な製品と工程区分を指定してください。")
+    if group.LocationID != product.LocationID:
+        raise HTTPException(422, "製品と同じ拠点の工程区分を指定してください。")
+    used = db.scalar(select(ProductProcess.ProductProcessID).where(
+        ProductProcess.ProductID == product_id, ProductProcess.ProcessGroupID == process_group_id,
+    ).limit(1))
+    if used is None:
+        raise HTTPException(422, "この製品の工程で使用している工程区分を指定してください。")
+    _validate_resource_scope(db, product, original, values)
+    duplicate = db.scalar(select(ProductProcessGroupResource).where(
+        ProductProcessGroupResource.ProductID == product_id,
+        ProductProcessGroupResource.ProcessGroupID == process_group_id,
+        ProductProcessGroupResource.ResourceID == _value(original, values, "ResourceID"),
+        ProductProcessGroupResource.ResourceGroupID == _value(original, values, "ResourceGroupID"),
+    ))
+    if duplicate is not None and (original is None or duplicate.ProductProcessGroupResourceID != original.ProductProcessGroupResourceID):
+        raise HTTPException(409, "この製品の工程区分には同じリソース・グループが登録済みです。")
 
 
 # 設備候補の有無に関係なく、工程共通の作業時間の範囲と精度を確認する。

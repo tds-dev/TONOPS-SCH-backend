@@ -41,6 +41,7 @@ from app.services.worker_settings_service import (
 )
 from app.services.product_switch_service import filter_product_process_list, validate_switch_rule, validate_switch_time
 from app.services.product_validation import (
+    validate_product_process_group_resource_write,
     validate_product_process_resource_write,
     validate_product_write,
 )
@@ -77,6 +78,8 @@ routers = [
     crud_router(m.ProductProcess, "/product-processes", "Products & processes", order_by="SequenceNumber",
                 write_handler=save_product_process, delete_handler=delete_product_process, filter_list=filter_product_process_list),
     crud_router(m.ProductProcessResource, "/product-process-resources", "Products & processes", validate_write=validate_product_process_resource_write),
+    crud_router(m.ProductProcessGroupResource, "/product-process-group-resources", "Products & processes",
+                validate_write=validate_product_process_group_resource_write),
 ]
 
 

@@ -103,7 +103,7 @@ class DayTask:
     duration_days: int = 1
     # 実行可能な作業者ID一覧（スキルマップ＋オーダー指定作業者で絞り込み済み）。
     eligible_worker_ids: list[int] = field(default_factory=list)
-    # 工程にリソース候補（M_ProductProcessResources）が登録されているか。Trueの工程のみリソースを割り当てる。
+    # 製品×工程区分に設備候補が登録されているか。区分未指定の既存工程は工程候補を参照する。
     requires_resource: bool = False
     # 実行可能な設備・治具リソースID一覧（単体指定とグループ展開を重複除去して保持）。
     eligible_resource_ids: list[int] = field(default_factory=list)

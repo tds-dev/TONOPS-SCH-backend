@@ -4,6 +4,7 @@
   * 各タスクは計画期間内の稼働日（0 .. num_days - 1）と担当作業者を1組選ぶ
   * 作業者の出勤可能日（全休除外・半休は出勤扱い）と工程の許可曜日を守る
   * 同一オーダー×同一工程区分のタスクは同一作業者へ割り当てる
+  * 設備候補のある同一オーダー×同一工程区分のタスクは同一設備へ割り当てる
   * 同一オーダーの隣接工程は MinLagDays / MaxLagDays の稼働日間隔を守る
   * 作業者×稼働日ごとの1日作業台数上限（工程区分先頭工程のみカウント、部品分譲除外）を守る
   * リソース候補がある工程は候補リソースを1つ割り当て、リソースの1日稼働上限数量・同時作業数を守る
@@ -15,6 +16,7 @@
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import combinations
 from threading import Event, Thread
 from typing import Any
 
@@ -174,25 +176,38 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
 
 # 同一オーダー×同一工程区分のタスクは同一作業者へ割り当てる制約を追加する。
 def _add_same_worker_constraints(ctx: _DayBuildContext) -> None:
-    m, p = ctx.model, ctx.problem
+    _add_same_choice_constraints(ctx, "worker_vars")
+
+
+# 設備が必要な同一オーダー×工程区分では、グループから選んだ実設備も揃える。
+def _add_same_resource_constraints(ctx: _DayBuildContext) -> None:
+    _add_same_choice_constraints(ctx, "resource_vars")
+
+
+# 作業者と設備の「同じ候補を選ぶ」条件を共用し、両方の割付ルールの修正漏れを防ぐ。
+def _add_same_choice_constraints(ctx: _DayBuildContext, choice_name: str) -> None:
+    m = ctx.model
     grouped: dict[tuple[int, int], list[_DayTaskVars]] = defaultdict(list)
     for tv in ctx.task_vars.values():
-        if tv.task.process_group_id is not None:
+        if tv.task.process_group_id is not None and (choice_name == "worker_vars" or tv.task.requires_resource):
             grouped[(tv.task.order_id, tv.task.process_group_id)].append(tv)
 
     for tvs in grouped.values():
         if len(tvs) < 2:
             continue
         tvs.sort(key=lambda item: (item.task.sequence_number, item.task.id))
-        for prev_tv, next_tv in zip(tvs, tvs[1:]):
+        # 設備は中間工程が未割付でも統一し、既存の作業者制約は従来の比較順を維持する。
+        pairs = zip(tvs, tvs[1:]) if choice_name == "worker_vars" else combinations(tvs, 2)
+        for prev_tv, next_tv in pairs:
             # 両方がロック済みの場合は既存の手動固定を尊重して求解不能を防ぐ。
             if prev_tv.task.lock is not None and next_tv.task.lock is not None:
                 continue
             both = [prev_tv.scheduled, next_tv.scheduled]
-            all_wids = set(prev_tv.worker_vars) | set(next_tv.worker_vars)
-            for wid in all_wids:
-                a_var = prev_tv.worker_vars.get(wid)
-                b_var = next_tv.worker_vars.get(wid)
+            prev_choices = getattr(prev_tv, choice_name)
+            next_choices = getattr(next_tv, choice_name)
+            for candidate_id in set(prev_choices) | set(next_choices):
+                a_var = prev_choices.get(candidate_id)
+                b_var = next_choices.get(candidate_id)
                 if a_var is not None and b_var is not None:
                     m.Add(a_var == b_var).OnlyEnforceIf(both)
                 elif a_var is not None:
@@ -415,6 +430,7 @@ def build_day_model(problem: DayProblem) -> _DayBuildContext:
     ctx = _DayBuildContext(problem=problem, model=cp_model.CpModel())
     _add_tasks(ctx)
     _add_same_worker_constraints(ctx)
+    _add_same_resource_constraints(ctx)
     _add_dependencies(ctx)
     _add_daily_capacity(ctx)
     _add_resource_daily_capacity(ctx)

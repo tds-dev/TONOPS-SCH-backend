@@ -129,6 +129,23 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                     task_id=tid,
                 ))
 
+    # 手動変更・固定済みの割付も、同一オーダー×工程区分で設備が揃っているか確認する。
+    group_resources: dict[tuple[int, int], list[SAssignment]] = defaultdict(list)
+    for a in assignments:
+        task = tasks.get(a.task_id)
+        if task is not None and task.process_group_id is not None and task.requires_resource:
+            group_resources[(task.order_id, task.process_group_id)].append(a)
+    for (order_id, _pg_id), entries in group_resources.items():
+        if len({a.resource_id for a in entries}) <= 1:
+            continue
+        order = problem.orders.get(order_id)
+        label = order.no if order else f"オーダー {order_id}"
+        for a in entries[1:]:
+            out.append(Violation(
+                "HARD", "SAME_RESOURCE_GROUP",
+                f"{label} の同一工程区分に異なるリソースが割り当てられています", task_id=a.task_id,
+            ))
+
     # 工程間の順序・稼働日間隔チェック（MinLagDays / MaxLagDays）
     for dep in problem.dependencies:
         p_asgn = by_task.get(dep.pred)

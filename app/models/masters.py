@@ -285,6 +285,26 @@ class ProductProcessResource(AuditMixin, Base):
     ResourceGroupID = Column(Integer, ForeignKey("M_ResourceGroups.ResourceGroupID"), nullable=True)
 
 
+# 日単位計画では、製品ごとの工程区分で設備候補を共有する。
+class ProductProcessGroupResource(AuditMixin, Base):
+    """製品×工程区分に属するリソースまたはリソースグループの候補。"""
+
+    __tablename__ = "M_ProductProcessGroupResources"
+    __table_args__ = (
+        UniqueConstraint("ProductID", "ProcessGroupID", "ResourceID", "ResourceGroupID"),
+        CheckConstraint(
+            "(ResourceID IS NULL AND ResourceGroupID IS NOT NULL) OR "
+            "(ResourceID IS NOT NULL AND ResourceGroupID IS NULL)",
+            name="ResourceOrGroup",
+        ),
+    )
+    ProductProcessGroupResourceID = Column(Integer, primary_key=True, autoincrement=True)
+    ProductID = Column(Integer, ForeignKey("M_Product.ProductID", ondelete="CASCADE"), nullable=False)
+    ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=False)
+    ResourceID = Column(Integer, ForeignKey("M_Resources.ResourceID"), nullable=True)
+    ResourceGroupID = Column(Integer, ForeignKey("M_ResourceGroups.ResourceGroupID"), nullable=True)
+
+
 # ---------------------------------------------------------------- 作業者
 class Worker(SoftDeleteMixin, Base):
     """作業者本人の情報と、日単位計算で使う1日の作業台数上限を保持する。"""

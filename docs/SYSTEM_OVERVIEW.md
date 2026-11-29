@@ -1,5 +1,7 @@
 <!-- SCH全体の構成、業務仕様、データ構造、APIと画面の対応をまとめる資料。 -->
 
+> 2026-11-27：日単位の設備候補を製品×工程区分で保存する`M_ProductProcessGroupResources`と登録画面を追加。同じオーダー・区分の設備を統一する。分単位は工程候補を維持。既存DBには追加SQLの手動適用が必要。詳細は[製品×工程区分の設備候補](PROCESS_GROUP_RESOURCES.md)を参照。
+
 > 2026-11-24：日単位計画モード（日次バケット方式、`TimeUnit = 'DAY'`）を実装し、アプリの既定時間単位を `DAY` へ変更（既存の分単位計算 `MINUTE` は維持）。25テーブル・278カラム。工程区分マスタ `M_ProcessGroups`、製品の日上限除外 `M_Product.ExcludeFromDailyCap`、製品工程の日次項目（`ProcessGroupID`・`StandardOffsetDays`・`DurationDays`・`MinLagDays`・`MaxLagDays`）、作業者の1日作業台数上限 `M_Workers.MaxDailyQuantity` を追加し、`T_Orders` のWBS番号一意制約を撤廃、`T_PlanAssignments` は `ResourceID`・`WorkerID` のどちらか一方以上必須へ変更した。`T_OrderWorkers`・作業者勤務・例外休日・スキルマップを日単位計算へ接続し、計画ボードにExcel風一覧ビュー・作業者ボード・作業者別日別負荷表を追加。詳細は[日単位計画モード仕様](DAY_BUCKET_MODE_20261124.md)を参照。
 
 > 2026-11-20：オーダーの担当者を複数登録できるよう、`T_Orders.WorkerID` を削除し、`T_OrderWorkers`（`OrderWorkerID`・`OrderID`・`WorkerID`、監査列なし）へ変更。APIは `workerIds` 配列を使用し、未送信は維持、空配列は全解除。担当者の変更は計画計算へ反映しない。既存DBの構造変更・データ移行は自動実行しない。
@@ -306,6 +308,8 @@ erDiagram
     M_Locations ||--o{ M_Product : ""
   M_Product ||--o{ M_ProductProcesses : ""
   M_ProductProcesses ||--o{ M_ProductProcessResources : ""
+  M_Product ||--o{ M_ProductProcessGroupResources : "日単位の候補"
+  M_ProcessGroups ||--o{ M_ProductProcessGroupResources : ""
   M_Locations ||--o{ M_ProductSwitchTimes : ""
   M_ProductSwitchTimes ||--o{ M_ProductSwitchRules : ""
   M_Locations ||--o{ M_CalculationSettings : ""
@@ -447,6 +451,10 @@ erDiagram
 
 作業時間3項目はM_ProductProcessesへ登録する。実行候補は設備・グループの指定だけを持つ。
 工程の時間保存とオーダー詳細での表示は設備未登録でも利用できる。リソースなし工程の自動日程計算は今回の変更に含めない。
+
+#### M_ProductProcessGroupResources（日単位の製品×工程区分の実行候補）
+
+`ProductProcessGroupResourceID`（PK）、`ProductID`（FK）、`ProcessGroupID`（FK）、`ResourceID` / `ResourceGroupID`（いずれか一方）、監査4列を保持する。製品・区分・候補の組合せを一意とし、所属する工程で共有する。未登録区分は設備不要。詳細は[専用仕様](PROCESS_GROUP_RESOURCES.md)を参照。
 
 ### 6.4 トランザクションテーブル（T_）
 

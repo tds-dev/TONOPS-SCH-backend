@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import Location, ProcessGroup, Resource, ResourceGroup
+from app.models.masters import Location, ProcessGroup, ProductProcessGroupResource, Resource, ResourceGroup
 from app.services.calendar_service import validate_resource_location_write
 
 # リソース・リソースグループ・工程区分の共通並び替え対象。
@@ -118,6 +118,7 @@ def save_resource(db: Session, original: Resource | None, values: dict[str, Any]
 
 # リソースを論理削除し、同拠点の残りリソースの表示順を連番へ整える。
 def delete_resource(db: Session, original: Resource, user: str) -> None:
+    _protect_group_resource_reference(db, ProductProcessGroupResource.ResourceID, original.ResourceID)
     _delete_ordered(db, Resource, original, user)
 
 
@@ -130,4 +131,12 @@ def save_resource_group(
 
 # リソースグループを論理削除し、同拠点の残りグループの表示順を連番へ整える。
 def delete_resource_group(db: Session, original: ResourceGroup, user: str) -> None:
+    _protect_group_resource_reference(db, ProductProcessGroupResource.ResourceGroupID, original.ResourceGroupID)
     _delete_ordered(db, ResourceGroup, original, user)
+
+
+# 論理削除で外部キーが残る設備も、製品の区分設定から使用中なら削除を止める。
+def _protect_group_resource_reference(db: Session, column: Any, identifier: int) -> None:
+    used = db.scalar(select(ProductProcessGroupResource.ProductProcessGroupResourceID).where(column == identifier).limit(1))
+    if used is not None:
+        raise HTTPException(409, "製品の工程区分で使用中です。先にリソース候補の設定を削除してください。")

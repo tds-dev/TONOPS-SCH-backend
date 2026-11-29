@@ -352,6 +352,33 @@ CREATE TABLE [M_ProductProcessResources] (
 );
 GO
 
+-- 日単位計画の設備候補。製品と工程区分の組合せに対して複数候補を登録する。
+CREATE TABLE [M_ProductProcessGroupResources] (
+    [ProductProcessGroupResourceID] INTEGER NOT NULL IDENTITY,
+    [ProductID] INTEGER NOT NULL,
+    [ProcessGroupID] INTEGER NOT NULL,
+    [ResourceID] INTEGER NULL,
+    [ResourceGroupID] INTEGER NULL,
+    [CreatedAt] DATETIME2(7) NOT NULL,
+    [CreatedBy] NVARCHAR(254) NULL,
+    [UpdatedAt] DATETIME2(7) NULL,
+    [UpdatedBy] NVARCHAR(254) NULL,
+    CONSTRAINT [PK_M_ProductProcessGroupResources] PRIMARY KEY ([ProductProcessGroupResourceID]),
+    CONSTRAINT [UQ_M_ProductProcessGroupResources_ProductID_ProcessGroupID_ResourceID_ResourceGroupID]
+        UNIQUE ([ProductID], [ProcessGroupID], [ResourceID], [ResourceGroupID]),
+    CONSTRAINT [CK_M_ProductProcessGroupResources_ResourceOrGroup]
+        CHECK ((ResourceID IS NULL AND ResourceGroupID IS NOT NULL) OR (ResourceID IS NOT NULL AND ResourceGroupID IS NULL)),
+    CONSTRAINT [FK_M_ProductProcessGroupResources_ProductID_M_Product]
+        FOREIGN KEY ([ProductID]) REFERENCES [M_Product] ([ProductID]) ON DELETE CASCADE,
+    CONSTRAINT [FK_M_ProductProcessGroupResources_ProcessGroupID_M_ProcessGroups]
+        FOREIGN KEY ([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID]),
+    CONSTRAINT [FK_M_ProductProcessGroupResources_ResourceID_M_Resources]
+        FOREIGN KEY ([ResourceID]) REFERENCES [M_Resources] ([ResourceID]),
+    CONSTRAINT [FK_M_ProductProcessGroupResources_ResourceGroupID_M_ResourceGroups]
+        FOREIGN KEY ([ResourceGroupID]) REFERENCES [M_ResourceGroups] ([ResourceGroupID])
+);
+GO
+
 CREATE TABLE [M_WorkerSkillMap] (
 	[WorkerSkillMapID] INTEGER NOT NULL IDENTITY, 
 	[WorkerID] INTEGER NOT NULL, 

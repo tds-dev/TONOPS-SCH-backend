@@ -19,7 +19,7 @@ TaskRead, _, _ = schemas_for(Task)
 
 # 製品工程の候補を、オーダー数量で計算して返す読取専用の項目。
 class OptionRead(ApiModel):
-    # 表示用の候補IDは、元の工程設備候補の識別番号。
+    # 表示用の候補IDは、参照した工程または工程区分の設備候補の識別番号。
     option_id: int
     resource_id: int | None
     resource_group_id: int | None

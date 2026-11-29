@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.masters import ProcessGroup, ProductProcess
+from app.models.masters import ProcessGroup, ProductProcess, ProductProcessGroupResource
 from app.services.product_validation import _name, _value
 from app.services.resource_order_service import _delete_ordered, _save_ordered
 
@@ -45,4 +45,9 @@ def delete_process_group(db: Session, original: ProcessGroup, user: str) -> None
     )
     if used is not None:
         raise HTTPException(409, "製品工程から参照されている工程区分は削除できません。先に工程の設定を変更してください。")
+    candidates = db.scalar(select(ProductProcessGroupResource.ProductProcessGroupResourceID).where(
+        ProductProcessGroupResource.ProcessGroupID == original.ProcessGroupID,
+    ).limit(1))
+    if candidates is not None:
+        raise HTTPException(409, "製品のリソース候補から参照されている工程区分は削除できません。先に候補を削除してください。")
     _delete_ordered(db, ProcessGroup, original, user)
