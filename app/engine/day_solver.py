@@ -1,10 +1,9 @@
 """日次バケット方式の CP-SAT ソルバー。
 
 制約:
-  * 各タスクは計画期間内の稼働日（0 .. num_days - 1）と担当作業者を1組選ぶ
+  * 各タスクは計画期間内の稼働日（0 .. num_days - 1）を選ぶ
+  * 同一オーダー×同一工程区分で作業者変数・リソース変数を1組共有する（ハイブリッド方式）
   * 作業者の出勤可能日（全休除外・半休は出勤扱い）と工程の許可曜日を守る
-  * 同一オーダー×同一工程区分のタスクは同一作業者へ割り当てる
-  * 設備候補のある同一オーダー×同一工程区分のタスクは同一設備へ割り当てる
   * 同一オーダーの隣接工程は MinLagDays / MaxLagDays の稼働日間隔を守る
   * 作業者×稼働日ごとの1日作業台数上限（工程区分先頭工程のみカウント、部品分譲除外）を守る
   * リソース候補がある工程は候補リソースを1つ割り当て、リソースの1日稼働上限数量・同時作業数（工程区分先頭工程のみカウント）を守る
@@ -16,7 +15,6 @@
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from itertools import combinations
 from threading import Event, Thread
 from typing import Any
 
@@ -46,12 +44,16 @@ class _DayTaskVars:
     scheduled: Any  # BoolVar
     start_day: Any  # IntVar
     end_day: Any  # IntVar
-    # worker_id -> BoolVar
+    # worker_id -> BoolVar（非ロックタスクは同一オーダー×工程区分の共有変数を参照）
     worker_vars: dict[int, Any] = field(default_factory=dict)
-    # (worker_id, start_day_idx) -> BoolVar
+    # (worker_id, start_day_idx) -> BoolVar（1日台数上限カウント対象の工程のみ作成）
     slot_vars: dict[tuple[int, int], Any] = field(default_factory=dict)
-    # resource_id -> BoolVar（リソース必須工程のみ作成）
+    # start_day_idx -> BoolVar（1日台数上限カウント不要な工程の開始日変数）
+    day_vars: dict[int, Any] = field(default_factory=dict)
+    # resource_id -> BoolVar（リソース必須工程のみ作成、非ロックは区分共有変数を参照）
     resource_vars: dict[int, Any] = field(default_factory=dict)
+    # このタスク単独で1日以上実行可能な作業者ID集合（優先割当ペナルティの判定に使用）
+    usable_worker_ids: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -96,125 +98,287 @@ def _slot_allowed(problem: DayProblem, task: DayTask, worker_id: int, start_day:
     return True
 
 
-# 各タスクの割付変数（稼働日×作業者）を作成する。
+# 同一作業者・同一リソースを共有する単位キーを返す（区分未指定の工程は単独扱い）。
+def _group_key(task: DayTask) -> tuple[Any, ...]:
+    if task.process_group_id is not None:
+        return ("group", task.order_id, task.process_group_id)
+    return ("task", task.id)
+
+
+# グループキーから CP-SAT 変数名に埋め込む短い識別子を作る。
+def _group_tag(key: tuple[Any, ...]) -> str:
+    if key[0] == "group":
+        return f"g_{key[1]}_{key[2]}"
+    return f"t_{key[1]}"
+
+
+# ロック済みタスクの固定変数を作成する（手動固定同士の競合で求解不能にしない）。
+def _add_locked_task(ctx: _DayBuildContext, task: DayTask) -> _DayTaskVars:
+    m = ctx.model
+    lk = task.lock
+    assert lk is not None
+    sched = m.NewBoolVar(f"dsch_{task.id}")
+    m.Add(sched == 1)
+    s_day = m.NewIntVar(lk.start_day, lk.start_day, f"ds_{task.id}")
+    e_day = m.NewIntVar(lk.end_day, lk.end_day, f"de_{task.id}")
+    tv = _DayTaskVars(
+        task=task,
+        scheduled=sched,
+        start_day=s_day,
+        end_day=e_day,
+        usable_worker_ids={lk.worker_id},
+    )
+    w_var = m.NewBoolVar(f"dw_{task.id}_{lk.worker_id}")
+    m.Add(w_var == 1)
+    tv.worker_vars[lk.worker_id] = w_var
+    slot_var = m.NewBoolVar(f"dx_{task.id}_{lk.worker_id}_{lk.start_day}")
+    m.Add(slot_var == 1)
+    tv.slot_vars[(lk.worker_id, lk.start_day)] = slot_var
+    if lk.resource_id is not None:
+        r_var = m.NewBoolVar(f"dr_{task.id}_{lk.resource_id}")
+        m.Add(r_var == 1)
+        tv.resource_vars[lk.resource_id] = r_var
+    ctx.task_vars[task.id] = tv
+    return tv
+
+
+# 割付不能な非ロックタスク用の変数（scheduled == 0）を作成し、理由を記録する。
+def _add_unschedulable_task(ctx: _DayBuildContext, task: DayTask, note: str) -> _DayTaskVars:
+    m = ctx.model
+    max_day = max(0, ctx.problem.num_days - 1)
+    sched = m.NewBoolVar(f"dsch_{task.id}")
+    m.Add(sched == 0)
+    s_day = m.NewIntVar(0, max_day, f"ds_{task.id}")
+    e_day = m.NewIntVar(0, max_day + task.duration_days, f"de_{task.id}")
+    tv = _DayTaskVars(task=task, scheduled=sched, start_day=s_day, end_day=e_day)
+    ctx.notes.append(note)
+    ctx.task_vars[task.id] = tv
+    return tv
+
+
+# ハイブリッド方式で各タスクの変数を構築する（作業者・リソースは区分単位で共有、日程は工程単位）。
 def _add_tasks(ctx: _DayBuildContext) -> None:
     m, p = ctx.model, ctx.problem
     num_days = p.num_days
+    max_day = max(0, num_days - 1)
+
+    # 同一オーダー×同一工程区分ごとにタスクを束ね、工程番号順で処理する。
+    grouped: dict[tuple[Any, ...], list[DayTask]] = defaultdict(list)
     for task in p.tasks.values():
-        if task.lock is not None:
-            lk = task.lock
-            sched = m.NewBoolVar(f"dsch_{task.id}")
-            m.Add(sched == 1)
-            s_day = m.NewIntVar(lk.start_day, lk.start_day, f"ds_{task.id}")
-            e_day = m.NewIntVar(lk.end_day, lk.end_day, f"de_{task.id}")
-            tv = _DayTaskVars(task=task, scheduled=sched, start_day=s_day, end_day=e_day)
-            w_var = m.NewBoolVar(f"dw_{task.id}_{lk.worker_id}")
-            m.Add(w_var == 1)
-            tv.worker_vars[lk.worker_id] = w_var
-            slot_var = m.NewBoolVar(f"dx_{task.id}_{lk.worker_id}_{lk.start_day}")
-            m.Add(slot_var == 1)
-            tv.slot_vars[(lk.worker_id, lk.start_day)] = slot_var
-            if lk.resource_id is not None:
-                r_var = m.NewBoolVar(f"dr_{task.id}_{lk.resource_id}")
-                m.Add(r_var == 1)
-                tv.resource_vars[lk.resource_id] = r_var
-            ctx.task_vars[task.id] = tv
+        grouped[_group_key(task)].append(task)
+
+    for gkey, gtasks in grouped.items():
+        gtasks.sort(key=lambda t: (t.sequence_number, t.id))
+        gtag = _group_tag(gkey)
+        locked_tasks = [t for t in gtasks if t.lock is not None]
+        free_tasks = [t for t in gtasks if t.lock is None]
+
+        # ロック済みタスクは既存の手動固定をそのまま反映する。
+        for task in locked_tasks:
+            _add_locked_task(ctx, task)
+        if not free_tasks:
             continue
 
-        sched = m.NewBoolVar(f"dsch_{task.id}")
-        max_day = max(0, num_days - 1)
-        s_day = m.NewIntVar(0, max_day, f"ds_{task.id}")
-        e_day = m.NewIntVar(0, max_day + task.duration_days, f"de_{task.id}")
-        tv = _DayTaskVars(task=task, scheduled=sched, start_day=s_day, end_day=e_day)
-
-        # 実行可能な (作業者, 開始稼働日) の組合せだけ変数化してモデルを軽量に保つ。
-        by_worker: dict[int, list[Any]] = defaultdict(list)
-        all_slots: list[tuple[int, Any]] = []
-        for wid in task.eligible_worker_ids:
-            for d in range(task.release_day_idx, num_days - task.duration_days + 1):
-                if not _slot_allowed(p, task, wid, d):
-                    continue
-                x = m.NewBoolVar(f"dx_{task.id}_{wid}_{d}")
-                tv.slot_vars[(wid, d)] = x
-                by_worker[wid].append(x)
-                all_slots.append((d, x))
-
-        resource_ready = (not task.requires_resource) or bool(task.eligible_resource_ids)
-        if all_slots and resource_ready:
-            m.Add(sum(x for _, x in all_slots) == sched)
-            # 開始日と終了日を割付スロットと厳密に結び付ける。
-            m.Add(s_day == sum(d * x for d, x in all_slots)).OnlyEnforceIf(sched)
-            m.Add(e_day == s_day + (task.duration_days - 1)).OnlyEnforceIf(sched)
-            for wid, xs in by_worker.items():
-                w_var = m.NewBoolVar(f"dw_{task.id}_{wid}")
-                m.Add(w_var == sum(xs))
-                tv.worker_vars[wid] = w_var
-            # リソース候補が登録された工程は、割付時に候補リソースからちょうど1つを選ぶ。
-            if task.requires_resource:
-                for rid in task.eligible_resource_ids:
-                    r_var = m.NewBoolVar(f"dr_{task.id}_{rid}")
-                    tv.resource_vars[rid] = r_var
-                m.Add(sum(tv.resource_vars.values()) == sched)
+        # 区分内にロック済みタスクがある場合、非ロックタスクの作業者候補はロック済みの作業者に揃える。
+        locked_workers = {t.lock.worker_id for t in locked_tasks if t.lock is not None}
+        if len(locked_workers) >= 2:
+            # 複数作業者が既に手動ロックされている場合は、全ロックと統一できる作業者が存在しない。
+            group_candidate_wids: list[int] = []
+        elif len(locked_workers) == 1:
+            lw = next(iter(locked_workers))
+            group_candidate_wids = [lw] if any(lw in t.eligible_worker_ids for t in free_tasks) else []
         else:
-            m.Add(sched == 0)
-            if not all_slots:
-                ctx.notes.append(f"task {task.id}: no usable worker/day slot")
+            group_candidate_wids = sorted({wid for t in free_tasks for wid in t.eligible_worker_ids})
+
+        # 区分内のリソース必須タスクについて、ロック済みリソースとの整合をとった共通候補を求める。
+        locked_res_tasks = [t for t in locked_tasks if t.requires_resource]
+        locked_resources = {t.lock.resource_id for t in locked_res_tasks if t.lock is not None}
+        res_locked_conflict = len(locked_resources) >= 2 or (None in locked_resources)
+        single_locked_rid = (
+            next(iter(locked_resources)) if len(locked_resources) == 1 and None not in locked_resources else None
+        )
+
+        # 各非ロックタスクの実行可能な (作業者 -> 開始稼働日一覧) とリソース候補を事前算出する。
+        task_valid_days: dict[int, dict[int, list[int]]] = {}
+        task_res_candidates: dict[int, list[int]] = {}
+        schedulable_tasks: list[DayTask] = []
+
+        for task in free_tasks:
+            elig_set = set(task.eligible_worker_ids)
+            valid_by_worker: dict[int, list[int]] = {}
+            for wid in group_candidate_wids:
+                if wid not in elig_set:
+                    continue
+                days = [
+                    d for d in range(task.release_day_idx, num_days - task.duration_days + 1)
+                    if _slot_allowed(p, task, wid, d)
+                ]
+                if days:
+                    valid_by_worker[wid] = days
+            task_valid_days[task.id] = valid_by_worker
+
+            if task.requires_resource:
+                if res_locked_conflict:
+                    rids: list[int] = []
+                elif single_locked_rid is not None:
+                    rids = [single_locked_rid] if single_locked_rid in task.eligible_resource_ids else []
+                else:
+                    rids = list(task.eligible_resource_ids)
+                task_res_candidates[task.id] = rids
             else:
-                ctx.notes.append(f"task {task.id}: no usable resource")
+                task_res_candidates[task.id] = []
 
-        # 前回計画の位置があれば初期解ヒントとして与える。
-        if task.hint is not None and (task.hint.worker_id, task.hint.start_day) in tv.slot_vars:
-            m.AddHint(sched, 1)
-            m.AddHint(s_day, task.hint.start_day)
-            for key, x in tv.slot_vars.items():
-                m.AddHint(x, 1 if key == (task.hint.worker_id, task.hint.start_day) else 0)
-            if task.hint.resource_id is not None and task.hint.resource_id in tv.resource_vars:
-                for rid, rv in tv.resource_vars.items():
-                    m.AddHint(rv, 1 if rid == task.hint.resource_id else 0)
+            if not valid_by_worker:
+                _add_unschedulable_task(ctx, task, f"task {task.id}: no usable worker/day slot")
+            elif task.requires_resource and not task_res_candidates[task.id]:
+                _add_unschedulable_task(ctx, task, f"task {task.id}: no usable resource")
+            else:
+                schedulable_tasks.append(task)
 
-        ctx.task_vars[task.id] = tv
-
-
-# 同一オーダー×同一工程区分のタスクは同一作業者へ割り当てる制約を追加する。
-def _add_same_worker_constraints(ctx: _DayBuildContext) -> None:
-    _add_same_choice_constraints(ctx, "worker_vars")
-
-
-# 設備が必要な同一オーダー×工程区分では、グループから選んだ実設備も揃える。
-def _add_same_resource_constraints(ctx: _DayBuildContext) -> None:
-    _add_same_choice_constraints(ctx, "resource_vars")
-
-
-# 作業者と設備の「同じ候補を選ぶ」条件を共用し、両方の割付ルールの修正漏れを防ぐ。
-def _add_same_choice_constraints(ctx: _DayBuildContext, choice_name: str) -> None:
-    m = ctx.model
-    grouped: dict[tuple[int, int], list[_DayTaskVars]] = defaultdict(list)
-    for tv in ctx.task_vars.values():
-        if tv.task.process_group_id is not None and (choice_name == "worker_vars" or tv.task.requires_resource):
-            grouped[(tv.task.order_id, tv.task.process_group_id)].append(tv)
-
-    for tvs in grouped.values():
-        if len(tvs) < 2:
+        if not schedulable_tasks:
             continue
-        tvs.sort(key=lambda item: (item.task.sequence_number, item.task.id))
-        # 設備は中間工程が未割付でも統一し、既存の作業者制約は従来の比較順を維持する。
-        pairs = zip(tvs, tvs[1:]) if choice_name == "worker_vars" else combinations(tvs, 2)
-        for prev_tv, next_tv in pairs:
-            # 両方がロック済みの場合は既存の手動固定を尊重して求解不能を防ぐ。
-            if prev_tv.task.lock is not None and next_tv.task.lock is not None:
+
+        # 区分内で少なくとも1タスクが実行可能な作業者だけ共有変数を作成する。
+        usable_group_wids = sorted({wid for t in schedulable_tasks for wid in task_valid_days[t.id]})
+        group_worker_vars: dict[int, Any] = {
+            wid: m.NewBoolVar(f"dgw_{gtag}_{wid}") for wid in usable_group_wids
+        }
+
+        # 区分内のリソース必須タスクで共有するリソース変数を1組だけ作成する。
+        res_tasks = [t for t in schedulable_tasks if t.requires_resource]
+        usable_group_rids = sorted({rid for t in res_tasks for rid in task_res_candidates[t.id]})
+        group_resource_vars: dict[int, Any] = {
+            rid: m.NewBoolVar(f"dgr_{gtag}_{rid}") for rid in usable_group_rids
+        }
+
+        # 各タスクの日程変数を作成し、区分共有の作業者・リソース変数へ接続する。
+        group_tvs: list[_DayTaskVars] = []
+        res_tvs: list[_DayTaskVars] = []
+        for task in schedulable_tasks:
+            sched = m.NewBoolVar(f"dsch_{task.id}")
+            s_day = m.NewIntVar(0, max_day, f"ds_{task.id}")
+            e_day = m.NewIntVar(0, max_day + task.duration_days, f"de_{task.id}")
+            valid_by_worker = task_valid_days[task.id]
+            tv = _DayTaskVars(
+                task=task,
+                scheduled=sched,
+                start_day=s_day,
+                end_day=e_day,
+                worker_vars=group_worker_vars,
+                resource_vars=group_resource_vars if task.requires_resource else {},
+                usable_worker_ids=set(valid_by_worker.keys()),
+            )
+
+            if task.counts_for_daily_cap:
+                # 1日台数上限カウント対象の工程（区分先頭工程）のみ (作業者×開始日) の変数を作成する。
+                by_worker: dict[int, list[Any]] = defaultdict(list)
+                all_slots: list[tuple[int, Any]] = []
+                for wid, days in valid_by_worker.items():
+                    for d in days:
+                        x = m.NewBoolVar(f"dx_{task.id}_{wid}_{d}")
+                        tv.slot_vars[(wid, d)] = x
+                        by_worker[wid].append(x)
+                        all_slots.append((d, x))
+                m.Add(sum(x for _, x in all_slots) == sched)
+                m.Add(s_day == sum(d * x for d, x in all_slots)).OnlyEnforceIf(sched)
+                m.Add(e_day == s_day + (task.duration_days - 1)).OnlyEnforceIf(sched)
+                # 区分で選ばれた作業者以外のスロットを禁止し、このタスクで実行不可な作業者の選択も防ぐ。
+                for wid, wv in group_worker_vars.items():
+                    xs = by_worker.get(wid)
+                    if xs:
+                        m.Add(sum(xs) <= wv)
+                    else:
+                        m.Add(sched + wv <= 1)
+            else:
+                # 1日台数上限カウント不要な後続工程などは開始日変数のみを作成し、変数の掛け算爆発を防ぐ。
+                all_valid_days = sorted({d for days in valid_by_worker.values() for d in days})
+                for d in all_valid_days:
+                    tv.day_vars[d] = m.NewBoolVar(f"dd_{task.id}_{d}")
+                m.Add(sum(tv.day_vars.values()) == sched)
+                m.Add(s_day == sum(d * dv for d, dv in tv.day_vars.items())).OnlyEnforceIf(sched)
+                m.Add(e_day == s_day + (task.duration_days - 1)).OnlyEnforceIf(sched)
+                # 作業者ごとに実行不可な開始日を線形制約1本で禁止する（不在日・連休前制限・スキル外に対応）。
+                for wid, wv in group_worker_vars.items():
+                    allowed_days = set(valid_by_worker.get(wid, ()))
+                    bad_vars = [dv for d, dv in tv.day_vars.items() if d not in allowed_days]
+                    if bad_vars:
+                        m.Add(sum(bad_vars) + wv <= 1)
+
+            # 同一区分内でタスク固有に許可されないリソース候補がある場合は禁止する。
+            if task.requires_resource:
+                allowed_rids = set(task_res_candidates[task.id])
+                for rid, rv in group_resource_vars.items():
+                    if rid not in allowed_rids:
+                        m.Add(sched + rv <= 1)
+                res_tvs.append(tv)
+
+            ctx.task_vars[task.id] = tv
+            group_tvs.append(tv)
+
+        # 区分内で1工程でも割付される場合、区分共有の作業者をちょうど1人選ぶ。
+        if len(group_tvs) == 1:
+            group_active = group_tvs[0].scheduled
+        else:
+            group_active = m.NewBoolVar(f"dga_w_{gtag}")
+            for tv in group_tvs:
+                m.Add(tv.scheduled <= group_active)
+            m.Add(group_active <= sum(tv.scheduled for tv in group_tvs))
+        m.Add(sum(group_worker_vars.values()) == group_active)
+
+        # 区分内のリソース必須工程が1つでも割付される場合、区分共有のリソースをちょうど1つ選ぶ。
+        if res_tvs:
+            if len(res_tvs) == 1:
+                res_active = res_tvs[0].scheduled
+            elif len(res_tvs) == len(group_tvs):
+                res_active = group_active
+            else:
+                res_active = m.NewBoolVar(f"dga_r_{gtag}")
+                for tv in res_tvs:
+                    m.Add(tv.scheduled <= res_active)
+                m.Add(res_active <= sum(tv.scheduled for tv in res_tvs))
+            m.Add(sum(group_resource_vars.values()) == res_active)
+
+        # 前回計画の位置があれば初期解ヒントとして与える（共有変数は区分で1回だけ設定）。
+        worker_hint_set = False
+        resource_hint_set = False
+        for tv in group_tvs:
+            hint = tv.task.hint
+            if hint is None:
                 continue
-            both = [prev_tv.scheduled, next_tv.scheduled]
-            prev_choices = getattr(prev_tv, choice_name)
-            next_choices = getattr(next_tv, choice_name)
-            for candidate_id in set(prev_choices) | set(next_choices):
-                a_var = prev_choices.get(candidate_id)
-                b_var = next_choices.get(candidate_id)
-                if a_var is not None and b_var is not None:
-                    m.Add(a_var == b_var).OnlyEnforceIf(both)
-                elif a_var is not None:
-                    m.Add(a_var == 0).OnlyEnforceIf(both)
-                elif b_var is not None:
-                    m.Add(b_var == 0).OnlyEnforceIf(both)
+            if tv.slot_vars:
+                if (hint.worker_id, hint.start_day) in tv.slot_vars:
+                    m.AddHint(tv.scheduled, 1)
+                    m.AddHint(tv.start_day, hint.start_day)
+                    for key, x in tv.slot_vars.items():
+                        m.AddHint(x, 1 if key == (hint.worker_id, hint.start_day) else 0)
+            elif hint.start_day in tv.day_vars and hint.start_day in task_valid_days[tv.task.id].get(hint.worker_id, ()):
+                m.AddHint(tv.scheduled, 1)
+                m.AddHint(tv.start_day, hint.start_day)
+                for d, dv in tv.day_vars.items():
+                    m.AddHint(dv, 1 if d == hint.start_day else 0)
+            if not worker_hint_set and hint.worker_id in group_worker_vars:
+                for wid, wv in group_worker_vars.items():
+                    m.AddHint(wv, 1 if wid == hint.worker_id else 0)
+                worker_hint_set = True
+            if (
+                not resource_hint_set
+                and tv.task.requires_resource
+                and hint.resource_id is not None
+                and hint.resource_id in group_resource_vars
+            ):
+                for rid, rv in group_resource_vars.items():
+                    m.AddHint(rv, 1 if rid == hint.resource_id else 0)
+                resource_hint_set = True
+
+
+# タスクが各開始稼働日に配置されたかを表す線形表現（開始日 -> 変数または和）を返す。
+def _task_start_day_exprs(tv: _DayTaskVars) -> dict[int, Any]:
+    if tv.day_vars:
+        return dict(tv.day_vars)
+    by_day: dict[int, list[Any]] = defaultdict(list)
+    for (_wid, start_d), x in tv.slot_vars.items():
+        by_day[start_d].append(x)
+    return {d: (xs[0] if len(xs) == 1 else sum(xs)) for d, xs in by_day.items()}
 
 
 # 同一オーダーの隣接工程について、最小・最大稼働日間隔制約を追加する。
@@ -230,9 +394,29 @@ def _add_dependencies(ctx: _DayBuildContext) -> None:
             continue
         m.AddImplication(b.scheduled, a.scheduled)
         both = [a.scheduled, b.scheduled]
-        m.Add(b.start_day >= a.end_day + dep.min_lag_days).OnlyEnforceIf(both)
-        if dep.max_lag_days is not None:
-            m.Add(b.start_day <= a.end_day + dep.max_lag_days).OnlyEnforceIf(both)
+        if dep.max_lag_days is not None and dep.max_lag_days == dep.min_lag_days:
+            # 間隔が固定の隣接工程（例: エージング→ガス校正の1稼働日固定）は等式で直結する。
+            m.Add(b.start_day == a.end_day + dep.min_lag_days).OnlyEnforceIf(both)
+            # 後続工程が開始日変数を持つ場合はブール変数同士も直接結び、制約伝播を速める。
+            if b.day_vars:
+                if a.task.lock is not None:
+                    fixed_b_day = a.task.lock.end_day + dep.min_lag_days
+                    for d_b, b_dv in b.day_vars.items():
+                        if d_b != fixed_b_day:
+                            m.Add(b_dv == 0)
+                else:
+                    a_starts = _task_start_day_exprs(a)
+                    offset = (a.task.duration_days - 1) + dep.min_lag_days
+                    for d_b, b_dv in b.day_vars.items():
+                        a_expr = a_starts.get(d_b - offset)
+                        if a_expr is None:
+                            m.Add(b_dv == 0)
+                        else:
+                            m.Add(b_dv <= a_expr)
+        else:
+            m.Add(b.start_day >= a.end_day + dep.min_lag_days).OnlyEnforceIf(both)
+            if dep.max_lag_days is not None:
+                m.Add(b.start_day <= a.end_day + dep.max_lag_days).OnlyEnforceIf(both)
 
 
 # 作業者×稼働日ごとの1日作業台数上限制約を追加する（先頭工程のみカウント、部品分譲除外）。
@@ -309,16 +493,25 @@ def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
         if not bounded_rids:
             continue
 
-        # タスクが各稼働日 d に占有しているかを1つのブール変数へまとめる。
+        # タスクが各稼働日 d に占有しているかを1つのブール変数へまとめる（slot_vars / day_vars 両対応）。
         day_slots: dict[int, list[Any]] = defaultdict(list)
-        for (_wid, start_d), x in tv.slot_vars.items():
-            for d in range(start_d, start_d + task.duration_days):
-                if 0 <= d < p.num_days:
-                    day_slots[d].append(x)
+        if tv.slot_vars:
+            for (_wid, start_d), x in tv.slot_vars.items():
+                for d in range(start_d, start_d + task.duration_days):
+                    if 0 <= d < p.num_days:
+                        day_slots[d].append(x)
+        else:
+            for start_d, dv in tv.day_vars.items():
+                for d in range(start_d, start_d + task.duration_days):
+                    if 0 <= d < p.num_days:
+                        day_slots[d].append(dv)
 
         for d, xs in day_slots.items():
-            day_act = m.NewBoolVar(f"dda_{task.id}_{d}")
-            m.Add(day_act == sum(xs))
+            if len(xs) == 1:
+                day_act = xs[0]
+            else:
+                day_act = m.NewBoolVar(f"dda_{task.id}_{d}")
+                m.Add(day_act == sum(xs))
             for rid in bounded_rids:
                 rv = tv.resource_vars[rid]
                 # リソース選択（rv）と稼働日占有（day_act）の論理積を線形制約で表現する。
@@ -420,7 +613,7 @@ def _add_objective(ctx: _DayBuildContext) -> None:
                 wv for wid, wv in tv.worker_vars.items()
                 if wid not in task.priority_worker_ids
             ]
-            has_priority_candidate = any(wid in task.priority_worker_ids for wid in tv.worker_vars)
+            has_priority_candidate = any(wid in task.priority_worker_ids for wid in tv.usable_worker_ids)
             if has_priority_candidate and non_priority_vars:
                 for wv in non_priority_vars:
                     ctx.add_penalty(wv, worker_priority_w)
@@ -447,8 +640,6 @@ def _add_objective(ctx: _DayBuildContext) -> None:
 def build_day_model(problem: DayProblem) -> _DayBuildContext:
     ctx = _DayBuildContext(problem=problem, model=cp_model.CpModel())
     _add_tasks(ctx)
-    _add_same_worker_constraints(ctx)
-    _add_same_resource_constraints(ctx)
     _add_dependencies(ctx)
     _add_daily_capacity(ctx)
     _add_resource_daily_capacity(ctx)
