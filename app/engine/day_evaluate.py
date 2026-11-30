@@ -193,7 +193,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 task_id=daily_tasks[(wid, d)][-1],
             ))
 
-    # リソース×稼働日ごとの1日稼働上限数量・同時作業数チェック（リソースを使用する各工程でカウント）
+    # リソース×稼働日ごとの1日稼働上限数量・同時作業数チェック（工程区分先頭工程のみカウント）
     res_daily_qty: dict[tuple[int, int], int] = defaultdict(int)
     res_daily_cnt: dict[tuple[int, int], int] = defaultdict(int)
     res_daily_tasks: dict[tuple[int, int], list[int]] = defaultdict(list)
@@ -201,7 +201,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
         if a.resource_id is None:
             continue
         task = tasks.get(a.task_id)
-        if task is None:
+        if task is None or not task.counts_for_resource_cap:
             continue
         order = problem.orders.get(task.order_id)
         qty = order.quantity_scaled if order is not None and order.quantity_scaled > 0 else 0

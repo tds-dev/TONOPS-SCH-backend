@@ -12,7 +12,7 @@ python -m DataBase.setup_database
 --------------------------------------------------------------------------------------------------------------
 DataBase配下のDB・テーブル作成とデモデータ登録を行う初期設定用プログラム。
 製品・工程・実行候補をM_Product・M_ProductProcesses・M_ProductProcessResourcesへ登録する。
-日単位の設備候補はM_ProductProcessGroupResourcesへ製品×工程区分で保存する。仮データでは未設定とする。
+日単位の設備候補はM_ProductProcessGroupResourcesへ製品×工程区分で保存する。
 既存DBの設備候補移行にはquery/add_product_process_group_resources_sqlserver.sqlを使用する。
 準備時間・固定時間・数量当たり時間はM_ProductProcessesへ登録し、実行候補には保持しない。
 数量当たりの作業時間はProcessingMinutesとし、準備・固定時間はNULLを許可する。
@@ -24,9 +24,9 @@ DataBase配下のDB・テーブル作成とデモデータ登録を行う初期�
 オーダーの複数作業者指定はT_OrderWorkers（OrderWorkerID・OrderID・WorkerIDの3列）に保存し、計画計算への反映は後続フェーズで行う。
 
 バックエンドのルートで python -m DataBase.setup_database を実行する。
-テーブルはモデルから作成し、SQL Serverの仮データはquery/seed_demo_sqlserver.sqlを実行して登録する。
+テーブルはモデルから作成し、SQL Serverの初期データはquery/seed_demo_sqlserver.sqlを実行して登録する。
 SQLファイル内のUSEは除き、アプリの接続設定で指定したDBへ登録する。
-パン工場の全仮データに加え、センシングのマスタ仮データも登録する。
+LocationID=1にセンシング（12月分割付試験データ）、LocationID=2にパン工場（分単位マスタデータのみ。トランザクションデータは登録しない）を登録する。
 拠点はLocationモデルを使い、M_LocationsとLocationID等の定義で作成・登録する。
 計算実行の保存先は、SolverRunモデルのT_SolverRunResultとして作成する。
 タスクの設備候補・前後関係の複製テーブルは作らず、製品工程から利用時に組み立てる。
@@ -110,7 +110,7 @@ def connection_help(url: URL, exc: DBAPIError) -> str:
 
 
 def seed_sqlserver() -> None:
-    """手動登録と同じSQLから、パン工場とセンシングを含む全仮データを登録する。"""
+    """手動登録と同じSQLから、センシング（LocationID=1）とパン工場（LocationID=2）の初期データを登録する。"""
     # 実行ディレクトリに依存せず、初期設定スクリプトと同じフォルダのSQLを読む。
     seed_path = Path(__file__).resolve().parent / "query" / "seed_demo_sqlserver.sql"
     script = seed_path.read_text(encoding="utf-8-sig")
@@ -130,7 +130,7 @@ def seed_sqlserver() -> None:
                 pass
         finally:
             cursor.close()
-    print("seed_demo_sqlserver.sqlの全仮データを登録しました（パン工場・センシング）。")
+    print("seed_demo_sqlserver.sqlの全初期データを登録しました（LocationID=1: センシング、LocationID=2: パン工場）。")
 
 
 def setup_database() -> None:

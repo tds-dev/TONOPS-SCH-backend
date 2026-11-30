@@ -7,7 +7,7 @@
   * 設備候補のある同一オーダー×同一工程区分のタスクは同一設備へ割り当てる
   * 同一オーダーの隣接工程は MinLagDays / MaxLagDays の稼働日間隔を守る
   * 作業者×稼働日ごとの1日作業台数上限（工程区分先頭工程のみカウント、部品分譲除外）を守る
-  * リソース候補がある工程は候補リソースを1つ割り当て、リソースの1日稼働上限数量・同時作業数を守る
+  * リソース候補がある工程は候補リソースを1つ割り当て、リソースの1日稼働上限数量・同時作業数（工程区分先頭工程のみカウント）を守る
   * ロック済みタスクは位置・作業者・リソースを固定する
 目的関数:
   * 未割付の最小化 ＞ 出荷日超過（出荷日−1稼働日超）の最小化 ＞
@@ -269,7 +269,7 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
         m.Add(sum(qty * x for x, qty in terms) <= remaining)
 
 
-# リソース×稼働日ごとの1日稼働上限数量（DailyCapacityQuantity）と同時作業数（Capacity）制約を追加する。
+# リソース×稼働日ごとの1日稼働上限数量（DailyCapacityQuantity）と同時作業数（Capacity）制約を追加する（工程区分先頭工程のみカウント）。
 def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
     m, p = ctx.model, ctx.problem
     locked_qty: dict[tuple[int, int], int] = defaultdict(int)
@@ -279,6 +279,9 @@ def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
 
     for tv in ctx.task_vars.values():
         task = tv.task
+        # 1工程区分につき1回だけリソース上限を消費するため、先頭工程以外は集計対象外。
+        if not task.counts_for_resource_cap:
+            continue
         order = p.orders.get(task.order_id)
         qty = order.quantity_scaled if order is not None and order.quantity_scaled > 0 else 0
 

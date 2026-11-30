@@ -434,7 +434,8 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         if a.ResourceID is None or a.ResourceID not in problem.resources:
             continue
         task = problem.tasks.get(a.TaskID)
-        if task is None:
+        # 1工程区分につき1回だけリソース負荷へ計上するため、先頭工程のみ集計する。
+        if task is None or not task.counts_for_resource_cap:
             continue
         dorder = problem.orders.get(task.order_id)
         qty_s = dorder.quantity_scaled if dorder is not None and dorder.quantity_scaled > 0 else 0

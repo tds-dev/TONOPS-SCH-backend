@@ -369,6 +369,9 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
         # 工程区分の先頭工程（または単独工程）かつ通常製品・数量>0のみ1日台数上限にカウントする。
         is_group_head = pg_id is None or first_seq_by_order_group.get((t.OrderID, pg_id)) == seq
         counts_cap = is_group_head and (not dorder.exclude_from_daily_cap) and (dorder.quantity_scaled > 0)
+        requires_res = pp.ProductProcessID in process_requires_resource if pp is not None else False
+        # リソースの1日上限消費は1工程ではなく1工程区分ごととするため、区分先頭工程のみ対象にする。
+        counts_res_cap = is_group_head and requires_res
 
         # 実行可能作業者はスキルマップから抽出し、オーダー指定作業者と重なりがあればそこへ絞り込む。
         candidates = list(skill_workers.get(pp.ProductProcessID, [])) if pp else []
@@ -409,11 +412,12 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             sequence_number=seq,
             process_group_id=pg_id,
             counts_for_daily_cap=counts_cap,
+            counts_for_resource_cap=counts_res_cap,
             standard_offset_days=std_offset,
             standard_day_idx=std_day_idx,
             duration_days=dur_days,
             eligible_worker_ids=candidates,
-            requires_resource=pp.ProductProcessID in process_requires_resource if pp is not None else False,
+            requires_resource=requires_res,
             eligible_resource_ids=list(process_resources.get(pp.ProductProcessID, [])) if pp is not None else [],
             release_day_idx=release_idx,
             allowed_weekdays=allowed_weekdays,
