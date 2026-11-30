@@ -38,7 +38,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
             out.append(Violation(
                 "HARD", "NOT_ELIGIBLE", f"{task.name} は {wname} が担当できない工程です", task_id=task.id
             ))
-        # 工程にリソース候補が登録されている場合は必須割付・候補内であることを確認する。
+        # 工程にリソース候補が登録されている場合は必須割付・候補内・同時作業台数上限を確認する。
         if task.requires_resource:
             if a.resource_id is None:
                 out.append(Violation(
@@ -50,6 +50,17 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 out.append(Violation(
                     "HARD", "NOT_ELIGIBLE_RESOURCE", f"{task.name} は {rname} で実行できません", task_id=task.id
                 ))
+            else:
+                res = problem.resources.get(a.resource_id)
+                order = problem.orders.get(task.order_id)
+                order_qty = order.quantity_scaled if order is not None and order.quantity_scaled > 0 else 0
+                if res is not None and res.capacity_qty is not None and order_qty > res.capacity_qty:
+                    out.append(Violation(
+                        "HARD", "RESOURCE_CAPACITY_EXCEEDED",
+                        f"{task.name} の数量（{fmt_qty(order_qty)}台）が {res.name} の同時作業数上限"
+                        f"（{fmt_qty(res.capacity_qty)}台）を超過しています",
+                        task_id=task.id,
+                    ))
         elif a.resource_id is not None:
             res = problem.resources.get(a.resource_id)
             rname = res.name if res else f"リソース {a.resource_id}"
@@ -166,9 +177,11 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 task_id=dep.succ,
             ))
 
-    # 作業者×稼働日ごとの1日作業台数上限チェック（先頭工程のみ・部品分譲除外）
+    # 作業者×稼働日ごとの1日作業台数上限チェック（先頭工程のみ・部品分譲除外）。
+    # 当日使用するリソースの1日上限が作業者上限より小さい場合は、そのリソース上限を実効上限として判定する。
     daily_load: dict[tuple[int, int], int] = defaultdict(int)
     daily_tasks: dict[tuple[int, int], list[int]] = defaultdict(list)
+    daily_min_res: dict[tuple[int, int], tuple[int, str]] = {}
     for a in assignments:
         task = tasks.get(a.task_id)
         if task is None or a.worker_id is None or not task.counts_for_daily_cap:
@@ -176,26 +189,48 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
         order = problem.orders.get(task.order_id)
         if order is None or order.quantity_scaled <= 0:
             continue
+        used_res = (
+            problem.resources.get(a.resource_id)
+            if task.counts_for_resource_cap and a.resource_id is not None
+            else None
+        )
+        res_cap = used_res.daily_capacity_qty if used_res is not None else None
         for d in range(a.start, a.end + 1):
             if 0 <= d < problem.num_days:
                 daily_load[(a.worker_id, d)] += order.quantity_scaled
                 daily_tasks[(a.worker_id, d)].append(task.id)
+                if res_cap is not None and used_res is not None:
+                    prev = daily_min_res.get((a.worker_id, d))
+                    if prev is None or res_cap < prev[0]:
+                        daily_min_res[(a.worker_id, d)] = (res_cap, used_res.name)
 
     for (wid, d), total_qty in sorted(daily_load.items()):
         worker = problem.workers.get(wid)
-        if worker is None or worker.max_daily_qty is None:
+        if worker is None:
             continue
-        if total_qty > worker.max_daily_qty:
+        worker_cap = worker.max_daily_qty
+        res_cap_info = daily_min_res.get((wid, d))
+        if worker_cap is None and res_cap_info is None:
+            continue
+        # 作業者上限と当日使用リソースの最小上限のうち厳しい方を採用する。
+        limited_by_res = res_cap_info is not None and (worker_cap is None or res_cap_info[0] < worker_cap)
+        effective_cap = res_cap_info[0] if limited_by_res else worker_cap
+        assert effective_cap is not None
+        if total_qty > effective_cap:
+            limit_label = (
+                f"{res_cap_info[1]} 使用時の上限 {fmt_qty(effective_cap)}台"
+                if limited_by_res and res_cap_info is not None
+                else f"上限 {fmt_qty(effective_cap)}台"
+            )
             out.append(Violation(
                 "HARD", "DAILY_CAPACITY_EXCEEDED",
                 f"{worker.name} の {problem.fmt_day(d)} 作業台数が上限を超過しています"
-                f"（{fmt_qty(total_qty)}台 / 上限 {fmt_qty(worker.max_daily_qty)}台）",
+                f"（{fmt_qty(total_qty)}台 / {limit_label}）",
                 task_id=daily_tasks[(wid, d)][-1],
             ))
 
-    # リソース×稼働日ごとの1日稼働上限数量・同時作業数チェック（工程区分先頭工程のみカウント）
+    # リソース×稼働日ごとの1日稼働上限数量チェック（工程区分先頭工程のみ・部品分譲除外）
     res_daily_qty: dict[tuple[int, int], int] = defaultdict(int)
-    res_daily_cnt: dict[tuple[int, int], int] = defaultdict(int)
     res_daily_tasks: dict[tuple[int, int], list[int]] = defaultdict(list)
     for a in assignments:
         if a.resource_id is None:
@@ -204,31 +239,22 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
         if task is None or not task.counts_for_resource_cap:
             continue
         order = problem.orders.get(task.order_id)
-        qty = order.quantity_scaled if order is not None and order.quantity_scaled > 0 else 0
+        if order is None or order.quantity_scaled <= 0:
+            continue
         for d in range(a.start, a.end + 1):
             if 0 <= d < problem.num_days:
-                res_daily_cnt[(a.resource_id, d)] += 1
-                if qty > 0:
-                    res_daily_qty[(a.resource_id, d)] += qty
+                res_daily_qty[(a.resource_id, d)] += order.quantity_scaled
                 res_daily_tasks[(a.resource_id, d)].append(task.id)
 
-    for (rid, d), total_cnt in sorted(res_daily_cnt.items()):
+    for (rid, d), total_qty in sorted(res_daily_qty.items()):
         res = problem.resources.get(rid)
-        if res is None:
+        if res is None or res.daily_capacity_qty is None:
             continue
-        total_qty = res_daily_qty.get((rid, d), 0)
-        if res.daily_capacity_qty is not None and total_qty > res.daily_capacity_qty:
+        if total_qty > res.daily_capacity_qty:
             out.append(Violation(
                 "HARD", "RESOURCE_DAILY_QTY_EXCEEDED",
                 f"{res.name} の {problem.fmt_day(d)} 稼働数量が上限を超過しています"
                 f"（{fmt_qty(total_qty)} / 上限 {fmt_qty(res.daily_capacity_qty)}）",
-                task_id=res_daily_tasks[(rid, d)][-1],
-            ))
-        if res.capacity is not None and total_cnt > res.capacity:
-            out.append(Violation(
-                "HARD", "RESOURCE_CAPACITY_EXCEEDED",
-                f"{res.name} の {problem.fmt_day(d)} 同時作業数が上限を超過しています"
-                f"（{total_cnt}件 / 上限 {res.capacity}件）",
                 task_id=res_daily_tasks[(rid, d)][-1],
             ))
 

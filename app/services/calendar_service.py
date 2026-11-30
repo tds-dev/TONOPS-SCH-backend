@@ -1,7 +1,7 @@
 """LocationIDに紐づく週次勤務・停止予定の取得、入力確認、勤務削除時の保護。"""
 from datetime import datetime, time
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from sqlalchemy import false, select
@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.models.masters import Calendar, CalendarException, Location, Resource
 from app.services.worktime import ExceptionSpec, Interval, WorkSpec, expand_working_time
+
+if TYPE_CHECKING:
+    from app.engine.calculation_log import CalculationInputs
 
 
 # 部分更新で送信されなかった値を、更新前のレコードから補う。
@@ -139,7 +142,9 @@ def validate_calendar_exception_write(db: Session, original: CalendarException |
 
 
 # 指定拠点の全有効勤務と、その拠点に直接紐づく停止予定を取得する。
-def calendar_specs(db: Session, location_id: int) -> tuple[list[WorkSpec], list[ExceptionSpec]]:
+def calendar_specs(
+    db: Session, location_id: int, *, calculation_inputs: "CalculationInputs | None" = None
+) -> tuple[list[WorkSpec], list[ExceptionSpec]]:
     rows = db.scalars(select(Calendar).where(
         Calendar.LocationID == location_id, Calendar.DeleteFlag == false(),
     ).order_by(Calendar.DayOfWeek, Calendar.StartTime, Calendar.CalendarID)).all()
@@ -150,6 +155,9 @@ def calendar_specs(db: Session, location_id: int) -> tuple[list[WorkSpec], list[
     exceptions = db.scalars(select(CalendarException).where(
         CalendarException.LocationID == location_id,
     )).all()
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows(rows)
+        calculation_inputs.record_rows(exceptions)
     return (
         [WorkSpec(row.DayOfWeek, row.StartTime, row.EndTime) for row in rows],
         [ExceptionSpec(row.StartAt, row.EndAt) for row in exceptions],
@@ -157,8 +165,11 @@ def calendar_specs(db: Session, location_id: int) -> tuple[list[WorkSpec], list[
 
 
 # 拠点の週次勤務と停止例外を、指定期間の日本時間の稼働区間へ展開する。
-def working_time(db: Session, location_id: int, start: datetime, end: datetime, tz: str) -> list[Interval]:
-    work_rows, exceptions = calendar_specs(db, location_id)
+def working_time(
+    db: Session, location_id: int, start: datetime, end: datetime, tz: str,
+    *, calculation_inputs: "CalculationInputs | None" = None,
+) -> list[Interval]:
+    work_rows, exceptions = calendar_specs(db, location_id, calculation_inputs=calculation_inputs)
     # 勤務の登録がない拠点だけ常時稼働とする。登録済み勤務の休日は稼働なしのまま扱う。
     if not work_rows:
         return [(start, end)] if end > start else []

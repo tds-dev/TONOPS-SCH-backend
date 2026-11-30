@@ -16,6 +16,7 @@ from sqlalchemy import false, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.engine.calculation_log import CalculationInputs
 from app.engine.minute.problem import (
     PChangeover,
     PDependency,
@@ -47,7 +48,9 @@ def _windows(intervals: list[Interval], problem_start, horizon: int) -> list[tup
 
 
 # 計画の拠点に属するタスク・設備・カレンダー・ルールを分単位計算条件へまとめる。
-def build_problem(db: Session, plan: Plan, scope: str = "FULL") -> Problem:
+def build_problem(
+    db: Session, plan: Plan, scope: str = "FULL", *, calculation_inputs: CalculationInputs | None = None
+) -> Problem:
     # 対象の拠点情報。現地時刻や既定設定の参照に使う。
     location = db.get(Location, plan.LocationID)
     setting = db.get(CalculationSetting, plan.CalculationSettingID)
@@ -69,7 +72,8 @@ def build_problem(db: Session, plan: Plan, scope: str = "FULL") -> Problem:
     calendar_windows: list[tuple[int, int]] | None = None
     for r in rows:
         if calendar_windows is None:
-            calendar_windows = _windows(working_time(db, location.LocationID, start, end, tz), start, horizon)
+            intervals = working_time(db, location.LocationID, start, end, tz, calculation_inputs=calculation_inputs)
+            calendar_windows = _windows(intervals, start, horizon)
         resources[r.ResourceID] = PResource(
             id=r.ResourceID, name=r.ResourceName,
             capacity=max(1, int(r.Capacity or 1)), windows=calendar_windows, group_id=r.ResourceGroupID,
@@ -99,8 +103,15 @@ def build_problem(db: Session, plan: Plan, scope: str = "FULL") -> Problem:
         Task.Status.notin_(["DONE", "CANCELLED"]),
     )
     task_rows = db.scalars(select(Task).where(*task_filter)).all()
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows((plan, location, setting))
+        calculation_inputs.record_rows(rows)
+        calculation_inputs.record_rows(orders_rows)
+        calculation_inputs.record_rows(task_rows)
     # 画面表示・自動計算・手動編集の検証で、同じ最新マスタの条件を利用する。
-    conditions = build_task_conditions(db, task_rows, use_process_group_resources=False)
+    conditions = build_task_conditions(
+        db, task_rows, use_process_group_resources=False, calculation_inputs=calculation_inputs
+    )
     if conditions.errors:
         # 工程の抜けた不完全な作業一覧から、実行可能に見える計画を作らない。
         raise HTTPException(422, " ".join(conditions.errors))
@@ -114,6 +125,9 @@ def build_problem(db: Session, plan: Plan, scope: str = "FULL") -> Problem:
 
     own = assignments_of(plan.PlanID)
     base = assignments_of(plan.BasePlanID)
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
+        calculation_inputs.details["task_timings_and_options"] = conditions
     frozen_end = (setting.FrozenWindowHours if setting else 0) * 60
 
     tasks: dict[int, PTask] = {}
@@ -155,6 +169,9 @@ def build_problem(db: Session, plan: Plan, scope: str = "FULL") -> Problem:
     for switch_time in db.scalars(
         select(ProductSwitchTime).where(ProductSwitchTime.LocationID == location.LocationID, ProductSwitchTime.IsActive == true())
     ):
+        if calculation_inputs is not None:
+            calculation_inputs.record_rows((switch_time,))
+            calculation_inputs.record_rows(switch_time.rules)
         # 旧データやDB直接登録の全工程禁止も、計算開始前に修正箇所を案内する。
         for rule in switch_time.rules:
             validate_switch_rule_scope(rule.FromProductProcessID, rule.ToProductProcessID, rule.IsForbidden)

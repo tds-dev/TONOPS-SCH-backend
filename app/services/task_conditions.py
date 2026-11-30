@@ -2,6 +2,7 @@
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -11,6 +12,9 @@ from app.models.masters import Location, ProductProcess
 from app.models.transactions import Order, Task
 from app.services.product_validation import validate_weekday_settings
 from app.services.process_group_resource_service import load_process_group_resources
+
+if TYPE_CHECKING:
+    from app.engine.calculation_log import CalculationInputs
 
 
 # タスクに使える設備候補。option_idは参照した工程または工程区分の候補ID。
@@ -88,7 +92,8 @@ def option_duration(setup: int | None, fixed: int | None, processing_minutes: fl
 
 # 最新の製品工程をまとめて読み込み、タスク用テーブルへの複製を行わず条件を作る。
 def build_task_conditions(
-    db: Session, tasks: list[Task], *, use_process_group_resources: bool | None = None
+    db: Session, tasks: list[Task], *, use_process_group_resources: bool | None = None,
+    calculation_inputs: "CalculationInputs | None" = None,
 ) -> TaskConditions:
     # 呼出し元が指定したタスクだけに候補・関係を返す。
     result = TaskConditions(options={task.TaskID: [] for task in tasks})
@@ -133,6 +138,11 @@ def build_task_conditions(
             Task.OrderID.in_(batch), Task.ProductProcessID.is_not(None),
         )):
             generated.setdefault(order_id, set()).add(process_id)
+    if calculation_inputs is not None:
+        # 工程が元のオーダー数量からどう変換されたかを後から追えるようにする。
+        calculation_inputs.record_rows(orders.values())
+        calculation_inputs.record_rows(processes.values())
+        calculation_inputs.details["generated_product_process_ids_by_order"] = generated
     for order_id, order in orders.items():
         missing = [process.ProcessName for process in by_product.get(order.ProductID, [])
                    if process.ProductProcessID not in generated.get(order_id, set())]
@@ -167,6 +177,8 @@ def build_task_conditions(
         candidates = group_candidates.get((process.ProductID, process.ProcessGroupID), []) if shared else sorted(
             process.resources, key=lambda row: row.ProductProcessResourceID,
         )
+        if calculation_inputs is not None:
+            calculation_inputs.record_rows(candidates)
         result.options[task.TaskID] = [
             TaskOption(
                 option_id=candidate.ProductProcessGroupResourceID if shared else candidate.ProductProcessResourceID,

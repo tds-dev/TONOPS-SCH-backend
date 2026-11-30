@@ -42,7 +42,7 @@ class DayWorker:
 
 @dataclass
 class DayResource:
-    """日単位計算で割付先となる設備・治具リソースと、1日の数量上限・同時作業数上限。"""
+    """日単位計算で割付先となる設備・治具リソースと、1日の数量上限・同時作業台数上限。"""
 
     id: int
     name: str
@@ -50,8 +50,8 @@ class DayResource:
     group_name: str | None = None
     # 1日の稼働上限数量（QTY_SCALE倍）。Noneは上限なし。
     daily_capacity_qty: int | None = None
-    # 1日の同時タスク件数上限。Noneは上限なし。
-    capacity: int | None = None
+    # 一度に対応できる台数上限（QTY_SCALE倍）。1オーダーの数量がこの値を超える場合は割付不可。Noneは上限なし。
+    capacity_qty: int | None = None
 
 
 @dataclass
@@ -102,7 +102,7 @@ class DayTask:
     is_group_head: bool = True
     # 工程区分の先頭工程かつ日上限対象製品の場合のみTrue。
     counts_for_daily_cap: bool = True
-    # 工程区分の先頭工程かつリソース必須工程の場合のみTrue（1工程区分につき1回だけリソース上限へカウント）。
+    # 工程区分の先頭工程かつ日上限対象製品・リソース必須工程の場合のみTrue（1工程区分につき1回だけリソース日上限へカウント）。
     counts_for_resource_cap: bool = True
     # 「出荷日何日前を作業日目安とするか」と、出荷日から逆算した標準作業日（拡張稼働日インデックス）。
     standard_offset_days: int | None = None

@@ -383,8 +383,9 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "cells": cells,
         })
 
-    # 作業者×稼働日ごとの1日作業台数負荷を集計（日上限カウント対象の先頭工程のみ）
+    # 作業者×稼働日ごとの1日作業台数負荷と、当日使用リソースによる最小上限を集計（日上限カウント対象の先頭工程のみ）
     load_scaled: dict[tuple[int, int], int] = defaultdict(int)
+    worker_res_min_cap: dict[tuple[int, int], int] = {}
     for a in assign_rows:
         if a.WorkerID is None:
             continue
@@ -398,9 +399,17 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         e_idx = problem.end_dt_to_day_idx(a.EndAt)
         if s_idx is None or e_idx is None:
             continue
+        res_cap = (
+            problem.resources[a.ResourceID].daily_capacity_qty
+            if task.counts_for_resource_cap and a.ResourceID is not None and a.ResourceID in problem.resources
+            else None
+        )
         for d_idx in range(s_idx, e_idx + 1):
             if 0 <= d_idx < problem.num_days:
                 load_scaled[(a.WorkerID, d_idx)] += dorder.quantity_scaled
+                if res_cap is not None:
+                    prev_cap = worker_res_min_cap.get((a.WorkerID, d_idx))
+                    worker_res_min_cap[(a.WorkerID, d_idx)] = res_cap if prev_cap is None else min(prev_cap, res_cap)
 
     working_days_view = [
         {
@@ -418,10 +427,19 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         loads_by_date: dict[str, dict] = {}
         for d_idx, d in enumerate(problem.working_days):
             used_s = load_scaled.get((w.id, d_idx), 0)
+            res_min_s = worker_res_min_cap.get((w.id, d_idx))
+            # 当日使用リソースの1日上限が作業者上限より小さい場合は、実効上限をリソース上限へ引き下げる。
+            if w.max_daily_qty is None:
+                eff_cap_s = res_min_s
+            elif res_min_s is None:
+                eff_cap_s = w.max_daily_qty
+            else:
+                eff_cap_s = min(w.max_daily_qty, res_min_s)
             loads_by_date[d.isoformat()] = {
                 "used": round(used_s / QTY_SCALE, 3),
                 "available": d_idx in w.available_days,
-                "over": w.max_daily_qty is not None and used_s > w.max_daily_qty,
+                "over": eff_cap_s is not None and used_s > eff_cap_s,
+                "effectiveMaxDailyQuantity": round(eff_cap_s / QTY_SCALE, 3) if eff_cap_s is not None else None,
             }
         worker_loads.append({
             "workerId": w.id,
@@ -431,7 +449,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "loads": loads_by_date,
         })
 
-    # 拠点のリソース一覧と、リソース×稼働日ごとの台数・同時タスク件数サマリを構築する。
+    # 拠点のリソース一覧と、リソース×稼働日ごとの台数負荷サマリを構築する。
     equipment_resources = [
         {
             "id": r.id,
@@ -439,18 +457,18 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "groupId": r.group_id,
             "groupName": r.group_name,
             "dailyCapacityQuantity": round(r.daily_capacity_qty / QTY_SCALE, 3) if r.daily_capacity_qty is not None else None,
-            "capacity": r.capacity,
+            "capacity": round(r.capacity_qty / QTY_SCALE, 3) if r.capacity_qty is not None else None,
         }
         for r in problem.resources.values()
     ]
     res_qty_scaled: dict[tuple[int, int], int] = defaultdict(int)
     res_cnt: dict[tuple[int, int], int] = defaultdict(int)
+    res_over_batch: set[tuple[int, int]] = set()
     for a in assign_rows:
         if a.ResourceID is None or a.ResourceID not in problem.resources:
             continue
         task = problem.tasks.get(a.TaskID)
-        # 1工程区分につき1回だけリソース負荷へ計上するため、先頭工程のみ集計する。
-        if task is None or not task.counts_for_resource_cap:
+        if task is None:
             continue
         dorder = problem.orders.get(task.order_id)
         qty_s = dorder.quantity_scaled if dorder is not None and dorder.quantity_scaled > 0 else 0
@@ -458,32 +476,42 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         e_idx = problem.end_dt_to_day_idx(a.EndAt)
         if s_idx is None or e_idx is None:
             continue
+        res_obj = problem.resources[a.ResourceID]
+        # 1オーダー数量が同時作業台数上限を超過する割付がある日は超過フラグを立てる。
+        batch_over = task.requires_resource and res_obj.capacity_qty is not None and qty_s > res_obj.capacity_qty
+        # 1日の台数負荷は1工程区分につき1回のみ、日上限対象製品（部品分譲除外）だけ集計する。
+        counts_daily = task.counts_for_resource_cap
+        if not counts_daily and not batch_over:
+            continue
         for d_idx in range(s_idx, e_idx + 1):
             if 0 <= d_idx < problem.num_days:
-                res_cnt[(a.ResourceID, d_idx)] += 1
-                if qty_s > 0:
-                    res_qty_scaled[(a.ResourceID, d_idx)] += qty_s
+                if counts_daily:
+                    res_cnt[(a.ResourceID, d_idx)] += 1
+                    if qty_s > 0:
+                        res_qty_scaled[(a.ResourceID, d_idx)] += qty_s
+                if batch_over:
+                    res_over_batch.add((a.ResourceID, d_idx))
 
     resource_loads = []
     for r in problem.resources.values():
         max_qty = round(r.daily_capacity_qty / QTY_SCALE, 3) if r.daily_capacity_qty is not None else None
+        cap_qty = round(r.capacity_qty / QTY_SCALE, 3) if r.capacity_qty is not None else None
         r_loads_by_date: dict[str, dict] = {}
         for d_idx, d in enumerate(problem.working_days):
             used_s = res_qty_scaled.get((r.id, d_idx), 0)
             used_c = res_cnt.get((r.id, d_idx), 0)
             over_qty = r.daily_capacity_qty is not None and used_s > r.daily_capacity_qty
-            over_cnt = r.capacity is not None and used_c > r.capacity
             r_loads_by_date[d.isoformat()] = {
                 "usedQty": round(used_s / QTY_SCALE, 3),
                 "usedCount": used_c,
-                "over": over_qty or over_cnt,
+                "over": over_qty or ((r.id, d_idx) in res_over_batch),
             }
         resource_loads.append({
             "resourceId": r.id,
             "resourceName": r.name,
             "groupName": r.group_name,
             "dailyCapacityQuantity": max_qty,
-            "capacity": r.capacity,
+            "capacity": cap_qty,
             "loads": r_loads_by_date,
         })
 

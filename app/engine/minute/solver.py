@@ -253,6 +253,8 @@ def solve_problem(
 ) -> SolveResult:
     # 設備・工程順・評価条件を計算モデルへ変換する。
     ctx = build_model(problem)
+    # 設定が省略された項目も、モデルで使った値をレビュー用に記録する。
+    objective_weights = {key: ctx.weight(key) for key in DEFAULT_WEIGHTS}
     # 計算器。時間上限を設定せず、最適性の判定または中止まで探索する。
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = workers
@@ -273,7 +275,10 @@ def solve_problem(
             watcher.join()
     name = solver.StatusName(status)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return SolveResult(name, None, None, solver.WallTime(), [], ctx.notes)
+        return SolveResult(
+            name, None, None, solver.WallTime(), [], ctx.notes,
+            objective_weights=objective_weights, search_workers=workers, max_changeover_candidates=MAX_CIRCUIT_NODES,
+        )
 
     setup_into: dict[int, int] = {}
     for lit, _, to_task, _, need in ctx.setup_arcs:
@@ -292,4 +297,7 @@ def solve_problem(
             setup=setup_into.get(tv.task.id, 0),
             locked=tv.task.lock is not None,
         ))
-    return SolveResult(name, solver.ObjectiveValue(), solver.BestObjectiveBound(), solver.WallTime(), out, ctx.notes)
+    return SolveResult(
+        name, solver.ObjectiveValue(), solver.BestObjectiveBound(), solver.WallTime(), out, ctx.notes,
+        objective_weights=objective_weights, search_workers=workers, max_changeover_candidates=MAX_CIRCUIT_NODES,
+    )

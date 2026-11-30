@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import chunks
+from app.engine.calculation_log import CalculationInputs
 from app.engine.day.problem import (
     DayDependency,
     DayLock,
@@ -90,11 +91,15 @@ def _ceil_working_idx(target: date, ext_dates: list[date], date_to_ext: dict[dat
 
 
 # 計画の拠点に属する稼働日・作業者・オーダー・タスクを DayProblem へまとめる。
-def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProblem:
+def build_day_problem(
+    db: Session, plan: Plan, scope: str = "FULL", *, calculation_inputs: CalculationInputs | None = None
+) -> DayProblem:
     location = db.get(Location, plan.LocationID)
     setting = db.get(CalculationSetting, plan.CalculationSettingID)
     tz = get_settings().app_timezone
     start, end = plan.StartAt, plan.EndAt
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows((plan, location, setting))
 
     weights = dict(setting.ObjectiveWeightsJSON or {}) if setting else {}
     if scope == "REPAIR":
@@ -106,7 +111,7 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
     buf_first = plan_first - timedelta(days=CALENDAR_BUFFER_DAYS)
     buf_last = plan_last + timedelta(days=CALENDAR_BUFFER_DAYS)
 
-    loc_work, loc_excs = calendar_specs(db, location.LocationID)
+    loc_work, loc_excs = calendar_specs(db, location.LocationID, calculation_inputs=calculation_inputs)
     loc_active = _active_dates(loc_work, loc_excs, buf_first, buf_last, tz)
     ext_dates = sorted(loc_active)
     working_days = [d for d in ext_dates if plan_first <= d <= plan_last]
@@ -130,6 +135,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
         .order_by(Worker.WorkerID)
     ).all()
     worker_ids = [w.WorkerID for w in worker_rows]
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows(worker_rows)
 
     worker_cals: dict[int, list[WorkSpec]] = {wid: [] for wid in worker_ids}
     worker_excs: dict[int, list[ExceptionSpec]] = {wid: [] for wid in worker_ids}
@@ -141,10 +148,14 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
                 )
             ):
                 worker_cals[wc.WorkerID].append(WorkSpec(wc.DayOfWeek, wc.StartTime, wc.EndTime))
+                if calculation_inputs is not None:
+                    calculation_inputs.record_rows((wc,))
             for we in db.scalars(
                 select(WorkerCalendarException).where(WorkerCalendarException.WorkerID.in_(batch))
             ):
                 worker_excs[we.WorkerID].append(ExceptionSpec(we.StartAt, we.EndAt))
+                if calculation_inputs is not None:
+                    calculation_inputs.record_rows((we,))
 
     workers: dict[int, DayWorker] = {}
     for w in worker_rows:
@@ -177,6 +188,9 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
         .where(Resource.LocationID == location.LocationID, Resource.DeleteFlag == false())
         .order_by(Resource.SortOrder, Resource.ResourceID)
     ).all()
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows(res_group_rows)
+        calculation_inputs.record_rows(res_rows)
     resources: dict[int, DayResource] = {}
     group_members: dict[int, list[int]] = {}
     for r in res_rows:
@@ -187,7 +201,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             group_id=r.ResourceGroupID,
             group_name=grp.GroupName if grp else None,
             daily_capacity_qty=scale_qty(r.DailyCapacityQuantity) if r.DailyCapacityQuantity is not None else None,
-            capacity=max(1, int(r.Capacity)) if r.Capacity is not None else None,
+            # 同時作業数は一度に対応できる台数上限としてオーダー数量と同じスケールで保持する。
+            capacity_qty=scale_qty(r.Capacity) if r.Capacity is not None else None,
         )
         if r.ResourceGroupID is not None:
             group_members.setdefault(r.ResourceGroupID, []).append(r.ResourceID)
@@ -244,12 +259,19 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             order_release_idx[o.OrderID] = max(0, _ceil_working_idx(o.ReleaseAt.date(), ext_dates, date_to_ext))
         else:
             order_release_idx[o.OrderID] = 0
+        if calculation_inputs is not None:
+            calculation_inputs.record_rows(o.worker_links)
 
     task_filter = (
         Task.OrderID.in_(select(Order.OrderID).where(*order_filter)),
         Task.Status.notin_(["DONE", "CANCELLED"]),
     )
     task_rows = db.scalars(select(Task).where(*task_filter).order_by(Task.OrderID, Task.Sequence, Task.TaskID)).all()
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows(order_rows)
+        calculation_inputs.record_rows(products.values())
+        calculation_inputs.record_rows(processes.values())
+        calculation_inputs.record_rows(task_rows)
 
     # 製品工程の未生成チェック（分単位モードと同じく、既にタスクが1件以上生成されているオーダーのみ対象にする）
     order_ids_with_tasks = {t.OrderID for t in task_rows}
@@ -261,6 +283,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             )
         ):
             generated.setdefault(oid, set()).add(ppid)
+    if calculation_inputs is not None:
+        calculation_inputs.details["generated_product_process_ids_by_order"] = generated
     missing_errors: list[str] = []
     for oid in sorted(order_ids_with_tasks):
         dorder = orders.get(oid)
@@ -292,6 +316,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
                 )
             ):
                 if gsm.WorkerID in workers:
+                    if calculation_inputs is not None:
+                        calculation_inputs.record_rows((gsm,))
                     key = (gsm.ProductID, gsm.ProcessGroupID)
                     group_skill_workers.setdefault(key, []).append(gsm.WorkerID)
                     # 教育対象などで優先割当が有効な作業者を収集する。
@@ -316,6 +342,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
                 )
             ):
                 if sm.WorkerID in workers:
+                    if calculation_inputs is not None:
+                        calculation_inputs.record_rows((sm,))
                     skill_workers.setdefault(sm.ProductProcessID, []).append(sm.WorkerID)
         for ppid in ungrouped_skill_ppids:
             if ppid in skill_workers:
@@ -325,6 +353,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
     group_resources: dict[tuple[int, int], list[int]] = {}
     product_ids = {pp.ProductID for pp in processes.values()}
     for key, candidates in load_process_group_resources(db, product_ids).items():
+        if calculation_inputs is not None:
+            calculation_inputs.record_rows(candidates)
         dest = group_resources.setdefault(key, [])
         for candidate in candidates:
             targets = [candidate.ResourceID] if candidate.ResourceID is not None else group_members.get(candidate.ResourceGroupID, [])
@@ -343,6 +373,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
                 .where(ProductProcessResource.ProductProcessID.in_(batch))
                 .order_by(ProductProcessResource.ProductProcessResourceID)
             ):
+                if calculation_inputs is not None:
+                    calculation_inputs.record_rows((ppr,))
                 process_requires_resource.add(ppr.ProductProcessID)
                 targets = (
                     [ppr.ResourceID]
@@ -368,6 +400,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
 
     own = assignments_of(plan.PlanID)
     base = assignments_of(plan.BasePlanID)
+    if calculation_inputs is not None:
+        calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
     frozen_hours = setting.FrozenWindowHours if setting else 0
     frozen_dt = start + timedelta(hours=frozen_hours)
 
@@ -402,6 +436,11 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
         )
         shift_days = max(0, normal_cal_idx - report_target_idx) if normal_cal_idx is not None else 0
         order_report_plan[oid] = (main_target.SequenceNumber, shift_days, report_target_idx)
+    if calculation_inputs is not None:
+        calculation_inputs.details["inspection_report_adjustments"] = {
+            order_id: {"target_sequence": sequence, "shift_days": shift, "deadline_day_index": deadline}
+            for order_id, (sequence, shift, deadline) in order_report_plan.items()
+        }
 
     # ---- タスク構築
     tasks: dict[int, DayTask] = {}
@@ -437,8 +476,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
         is_group_head = pg_id is None or first_seq_by_order_group.get((t.OrderID, pg_id)) == seq
         counts_cap = is_group_head and (not dorder.exclude_from_daily_cap) and (dorder.quantity_scaled > 0)
         requires_res = pp.ProductProcessID in process_requires_resource if pp is not None else False
-        # リソースの1日上限消費は1工程ではなく1工程区分ごととするため、区分先頭工程のみ対象にする。
-        counts_res_cap = is_group_head and requires_res
+        # リソースの1日上限消費も作業者と同じく、区分先頭工程かつ日上限除外製品以外・数量>0のみ対象にする。
+        counts_res_cap = counts_cap and requires_res
 
         # 実行可能作業者はスキルマップから抽出し、オーダー指定作業者と重なりがあればそこへ絞り込む。
         candidates = list(skill_workers.get(pp.ProductProcessID, [])) if pp else []
