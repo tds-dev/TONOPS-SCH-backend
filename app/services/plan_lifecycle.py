@@ -17,7 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.timeutil import jst_now
-from app.engine.kpi_keys import normalize_kpis
+from app.engine.common.kpi_keys import normalize_kpis
 from app.models.masters import Location
 from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanViolation, SolverRun, Task
 from app.services.plan_validation import copy_plan_name, flush_named_plan, validate_plan_name

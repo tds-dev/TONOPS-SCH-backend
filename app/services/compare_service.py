@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import chunks
 from app.core.timeutil import to_jst_naive, as_jst
-from app.engine.compare import Slot, assignment_diff, kpi_deltas
+from app.engine.common.compare import Slot, assignment_diff, kpi_deltas
 from app.engine.solve import is_day_mode
 from app.models.masters import Product, Resource, ResourceGroup, Location, Worker
 from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, Task

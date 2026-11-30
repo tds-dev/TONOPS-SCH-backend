@@ -15,9 +15,9 @@ from app.core.config import get_settings
 from app.core.timeutil import to_jst_naive
 from app.models import masters as m
 from app.models import transactions as t
-from app.engine.evaluate import compute_kpis
-from app.engine.result import SAssignment
-from app.engine.snapshot import build_problem
+from app.engine.common.result import SAssignment
+from app.engine.minute.evaluate import compute_kpis
+from app.engine.minute.snapshot import build_problem
 from app.services.task_conditions import option_duration
 from app.services.order_service import generate_tasks
 from app.services.plan_service import create_plan

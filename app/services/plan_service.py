@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 from app.core.timeutil import jst_now
 from app.models.masters import CalculationSetting, Location
 from app.models.transactions import Plan, PlanAssignment, PlanViolation, SolverRun
-from app.engine.day_snapshot import build_day_problem
-from app.engine.result import SAssignment
-from app.engine.snapshot import build_problem
+from app.engine.common.result import SAssignment
+from app.engine.day.snapshot import build_day_problem
+from app.engine.minute.snapshot import build_problem
 from app.engine.solve import is_day_mode, write_day_evaluation, write_evaluation
 from app.services.plan_validation import flush_named_plan, validate_plan_name, validate_plan_period, validate_plan_remarks
 

@@ -11,15 +11,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.timeutil import to_jst_naive
-from app.engine.day_edit import DayChange, apply_day_changes, new_day_violations
-from app.engine.day_evaluate import compute_day_kpis
-from app.engine.day_problem import DayProblem
-from app.engine.day_snapshot import build_day_problem
-from app.engine.edit import Change, apply_changes, new_violations
-from app.engine.evaluate import compute_kpis
-from app.engine.problem import Problem
-from app.engine.result import SAssignment, Violation
-from app.engine.snapshot import build_problem
+from app.engine.common.result import SAssignment, Violation
+from app.engine.day.edit import DayChange, apply_day_changes, new_day_violations
+from app.engine.day.evaluate import compute_day_kpis
+from app.engine.day.problem import DayProblem
+from app.engine.day.snapshot import build_day_problem
+from app.engine.minute.edit import Change, apply_changes, new_violations
+from app.engine.minute.evaluate import compute_kpis
+from app.engine.minute.problem import Problem
+from app.engine.minute.snapshot import build_problem
 from app.engine.solve import is_day_mode, write_day_evaluation, write_evaluation
 from app.models.transactions import Plan, PlanAssignment
 from app.services.plan_lifecycle import NON_BLOCKING_HARD

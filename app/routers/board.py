@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.engine.result import Violation
+from app.engine.common.result import Violation
 from app.models.transactions import Plan
 from app.routers.deps import current_user
 from app.schemas.base import ApiModel

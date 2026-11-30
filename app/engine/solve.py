@@ -14,13 +14,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.timeutil import jst_now
-from app.engine.day_evaluate import check_day_schedule, compute_day_kpis
-from app.engine.day_problem import DayProblem
-from app.engine.day_snapshot import build_day_problem
-from app.engine.evaluate import check_schedule, compute_kpis
-from app.engine.problem import Problem
-from app.engine.result import SAssignment, Violation
-from app.engine.snapshot import build_problem
+from app.engine.common.result import SAssignment, Violation
+from app.engine.day.evaluate import check_day_schedule, compute_day_kpis
+from app.engine.day.problem import DayProblem
+from app.engine.day.snapshot import build_day_problem
+from app.engine.minute.evaluate import check_schedule, compute_kpis
+from app.engine.minute.problem import Problem
+from app.engine.minute.snapshot import build_problem
 from app.models.masters import CalculationSetting
 from app.models.transactions import Plan, PlanAssignment, PlanKpi, PlanViolation, SolverRun
 
@@ -155,8 +155,8 @@ def _cancel_checker(factory: sessionmaker, run_id: int) -> Callable[[], bool]:
 
 def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None = None) -> SolverRun:
     """QUEUED（またはワーカーが取得済みの RUNNING）の実行を同期で処理する。"""
-    from app.engine.day_solver import solve_day_problem  # OR-Tools は計算時にのみ import する
-    from app.engine.model_builder import solve_problem
+    from app.engine.day.solver import solve_day_problem  # OR-Tools は計算時にのみ import する
+    from app.engine.minute.solver import solve_problem
 
     factory = session_factory or sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     run = db.get(SolverRun, run_id)
