@@ -10,6 +10,9 @@ venv/
 .env
 *.db
 
+# 計算結果ログファイル
+calculation_*.txt
+
 # エディター
 .vscode/
 .idea/
