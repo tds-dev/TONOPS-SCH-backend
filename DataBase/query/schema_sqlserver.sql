@@ -1,4 +1,4 @@
--- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap、教育向け優先割当IsPriorityを含む）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可へ変更。
+-- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap、教育向け優先割当IsPriorityを含む）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可、M_ResourceGroups・M_Resourcesに対象工程区分（ProcessGroupID）、M_ProductProcesses.IsInspectionReportTargetFlagとT_Orders.InspectionReportDeadLine（検査成績書納期）を追加。
 -- 2026-11-26: M_Resources.CapacityをNULL許可とし、M_Resources.DailyCapacityQuantityとM_ProductProcesses.MaxHolidaysAfterを反映。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名。T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除。
 -- 2026-11-24: 日単位計算モード（フェーズ1）対応。M_ProcessGroupsを追加し、製品・工程・作業者の日次列とT_PlanAssignmentsのResourceID/WorkerIDのNULL許可を反映。
 -- 2026-11-20: T_Orders.WorkerIDを廃止し、監査列のないT_OrderWorkersで複数の担当者を保持する。
@@ -55,9 +55,27 @@ CREATE TABLE [M_Calendars] (
 );
 GO
 
+CREATE TABLE [M_ProcessGroups] (
+	[ProcessGroupID] INTEGER NOT NULL IDENTITY, 
+	[LocationID] INTEGER NOT NULL, 
+	[ProcessGroupName] NVARCHAR(100) NOT NULL, 
+	[SortOrder] INTEGER NOT NULL DEFAULT 1, 
+	[CreatedAt] DATETIME2(7) NOT NULL, 
+	[CreatedBy] NVARCHAR(254) NULL, 
+	[UpdatedAt] DATETIME2(7) NULL, 
+	[UpdatedBy] NVARCHAR(254) NULL, 
+	[DeleteFlag] BIT NOT NULL, 
+	CONSTRAINT [PK_M_ProcessGroups] PRIMARY KEY ([ProcessGroupID]), 
+	CONSTRAINT [UQ_M_ProcessGroups_LocationID_ProcessGroupName] UNIQUE ([LocationID], [ProcessGroupName]), 
+	CONSTRAINT [FK_M_ProcessGroups_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
+);
+GO
+
 CREATE TABLE [M_ResourceGroups] (
 	[ResourceGroupID] INTEGER NOT NULL IDENTITY, 
 	[LocationID] INTEGER NOT NULL, 
+	-- 使用対象の工程区分。NULLは全工程区分で共通利用可能。
+	[ProcessGroupID] INTEGER NULL, 
 	[GroupName] NVARCHAR(100) NOT NULL, 
 	[SortOrder] INTEGER NOT NULL, 
 	[CreatedAt] DATETIME2(7) NOT NULL, 
@@ -66,7 +84,8 @@ CREATE TABLE [M_ResourceGroups] (
 	[UpdatedBy] NVARCHAR(254) NULL, 
 	[DeleteFlag] BIT NOT NULL, 
 	CONSTRAINT [PK_M_ResourceGroups] PRIMARY KEY ([ResourceGroupID]), 
-	CONSTRAINT [FK_M_ResourceGroups_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
+	CONSTRAINT [FK_M_ResourceGroups_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID]), 
+	CONSTRAINT [FK_M_ResourceGroups_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])
 );
 GO
 
@@ -85,22 +104,6 @@ CREATE TABLE [M_CalculationSettings] (
 	CONSTRAINT [PK_M_CalculationSettings] PRIMARY KEY ([CalculationSettingID]), 
 	CONSTRAINT [CK_M_CalculationSettings_TimeUnit] CHECK (TimeUnit IN ('MINUTE','DAY')), 
 	CONSTRAINT [FK_M_CalculationSettings_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
-);
-GO
-
-CREATE TABLE [M_ProcessGroups] (
-	[ProcessGroupID] INTEGER NOT NULL IDENTITY, 
-	[LocationID] INTEGER NOT NULL, 
-	[ProcessGroupName] NVARCHAR(100) NOT NULL, 
-	[SortOrder] INTEGER NOT NULL DEFAULT 1, 
-	[CreatedAt] DATETIME2(7) NOT NULL, 
-	[CreatedBy] NVARCHAR(254) NULL, 
-	[UpdatedAt] DATETIME2(7) NULL, 
-	[UpdatedBy] NVARCHAR(254) NULL, 
-	[DeleteFlag] BIT NOT NULL, 
-	CONSTRAINT [PK_M_ProcessGroups] PRIMARY KEY ([ProcessGroupID]), 
-	CONSTRAINT [UQ_M_ProcessGroups_LocationID_ProcessGroupName] UNIQUE ([LocationID], [ProcessGroupName]), 
-	CONSTRAINT [FK_M_ProcessGroups_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
 );
 GO
 
@@ -154,6 +157,8 @@ CREATE TABLE [M_Resources] (
 	[ResourceID] INTEGER NOT NULL IDENTITY, 
 	[LocationID] INTEGER NOT NULL, 
 	[ResourceGroupID] INTEGER NULL, 
+	-- 使用対象の工程区分。NULLは全工程区分で共通利用可能。
+	[ProcessGroupID] INTEGER NULL, 
 	[ResourceName] NVARCHAR(100) NOT NULL, 
 	[Capacity] NUMERIC(9, 2) NULL, 
 	[DailyCapacityHours] NUMERIC(5, 2) NULL, 
@@ -168,7 +173,8 @@ CREATE TABLE [M_Resources] (
 	CONSTRAINT [PK_M_Resources] PRIMARY KEY ([ResourceID]), 
 	CONSTRAINT [CK_M_Resources_DailyCapacityQuantity] CHECK (DailyCapacityQuantity IS NULL OR DailyCapacityQuantity >= 1), 
 	CONSTRAINT [FK_M_Resources_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID]), 
-	CONSTRAINT [FK_M_Resources_ResourceGroupID_M_ResourceGroups] FOREIGN KEY([ResourceGroupID]) REFERENCES [M_ResourceGroups] ([ResourceGroupID])
+	CONSTRAINT [FK_M_Resources_ResourceGroupID_M_ResourceGroups] FOREIGN KEY([ResourceGroupID]) REFERENCES [M_ResourceGroups] ([ResourceGroupID]), 
+	CONSTRAINT [FK_M_Resources_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])
 );
 GO
 
@@ -210,6 +216,8 @@ CREATE TABLE [M_ProductProcesses] (
 	[MinLagDays] INTEGER NOT NULL DEFAULT 0, 
 	[MaxLagDays] INTEGER NULL, 
 	[MaxHolidaysAfter] INTEGER NULL, 
+	-- 検査成績書発行のために完了が必要な対象工程（校正工程など）なら1、通常は0。
+	[IsInspectionReportTargetFlag] BIT NOT NULL DEFAULT 0, 
 	[AllowedWeekdaysJSON] NVARCHAR(max) NOT NULL DEFAULT '[0,1,2,3,4,5,6]', 
 	[WeekdayRestrictionEnabled] BIT NOT NULL DEFAULT 1, 
 	[WeekdayRestrictionStartAt] DATETIME2(7) NULL, 
@@ -261,6 +269,8 @@ CREATE TABLE [T_Orders] (
 	[ReleaseAt] DATETIME2(7) NULL, 
 	[DeadLine] DATETIME2(7) NULL, 
 	[ShippingDate] DATETIME2(7) NULL, 
+	-- 検査成績書の提出納期。設定時は出荷日基準より早い場合に対象工程（校正）以前を1稼働日前へ前倒し計算する。
+	[InspectionReportDeadLine] DATETIME2(7) NULL, 
 	[Priority] INTEGER NOT NULL, 
 	[Status] NVARCHAR(20) NOT NULL, 
 	[Remarks] NVARCHAR(500) NULL, 

@@ -53,9 +53,11 @@ class Order(AuditMixin, SoftDeleteMixin, Base):
     Quantity = Column(Numeric(18, 3), nullable=True)
     CustomerName = Column(String(100), nullable=True)
     ReleaseAt = Column(DateTime, nullable=True)
-    # 計算で使う納期と、任意入力の出荷日時。日時は日本時間で保存する。
+    # 計算で使う納期と、任意入力の出荷日時・検査成績書納期。日時は日本時間で保存する。
     DeadLine = Column(DateTime, nullable=True)
     ShippingDate = Column(DateTime, nullable=True)
+    # 検査成績書の提出納期。日単位計算で対象工程（校正など）の1稼働日前期限・前倒しに使用。
+    InspectionReportDeadLine = Column(DateTime, nullable=True)
     Priority = Column(Integer, nullable=False, default=50)  # 1 = 最優先
     Status = Column(String(20), nullable=False, default="OPEN")
     Remarks = Column(String(500), nullable=True)

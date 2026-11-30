@@ -108,6 +108,10 @@ def validate_product_process_write(db: Session, original: ProductProcess | None,
     max_holidays_after = _value(original, values, "MaxHolidaysAfter")
     if max_holidays_after is not None:
         _integer(max_holidays_after, "次の工程を開始するまでに連続してもよい休日数（休日＋担当者年休）")
+    # 検査成績書対象工程フラグは明示した真偽値だけを受け付ける。
+    report_target = _value(original, values, "IsInspectionReportTargetFlag", False)
+    if not isinstance(report_target, bool):
+        raise HTTPException(422, "検査成績書の完了対象工程フラグはtrueまたはfalseで指定してください。")
     # 工程番号の重複は専用保存処理で交換する。範囲は製品の工程数に合わせて確認する。
     validate_weekday_settings(original, values)
     validate_process_time(original, values)
@@ -148,8 +152,10 @@ def validate_product_process_resource_write(db: Session, original: Any, values: 
     _validate_resource_scope(db, product, original, values)
 
 
-# 工程・工程区分の両方で、同じ拠点の設備かグループを一方だけ指定する。
-def _validate_resource_scope(db: Session, product: Product, original: Any, values: dict[str, Any]) -> None:
+# 工程・工程区分の両方で、同じ拠点の設備かグループを一方だけ指定する（工程区分指定時は対象区分の一致も確認）。
+def _validate_resource_scope(
+    db: Session, product: Product, original: Any, values: dict[str, Any], process_group_id: int | None = None
+) -> None:
     resource_id = _value(original, values, "ResourceID")
     group_id = _value(original, values, "ResourceGroupID")
     if (resource_id is None) == (group_id is None):
@@ -157,6 +163,9 @@ def _validate_resource_scope(db: Session, product: Product, original: Any, value
     target = db.get(Resource, resource_id) if resource_id is not None else db.get(ResourceGroup, group_id)
     if target is None or target.DeleteFlag or target.LocationID != product.LocationID:
         raise HTTPException(422, "製品と同じ拠点の有効なリソースかグループを指定してください。")
+    # リソース・グループに対象工程区分が設定されている場合、別の工程区分には紐づけ不可（NULLは共通利用可）。
+    if process_group_id is not None and target.ProcessGroupID is not None and target.ProcessGroupID != process_group_id:
+        raise HTTPException(422, "選択したリソースまたはリソースグループは、この工程区分では使用できません。")
 
 
 # 製品×工程区分の所属を固定し、同じ設備候補の重複登録を防ぐ。
@@ -176,7 +185,7 @@ def validate_product_process_group_resource_write(db: Session, original: Any, va
     ).limit(1))
     if used is None:
         raise HTTPException(422, "この製品の工程で使用している工程区分を指定してください。")
-    _validate_resource_scope(db, product, original, values)
+    _validate_resource_scope(db, product, original, values, process_group_id=process_group_id)
     duplicate = db.scalar(select(ProductProcessGroupResource).where(
         ProductProcessGroupResource.ProductID == product_id,
         ProductProcessGroupResource.ProcessGroupID == process_group_id,

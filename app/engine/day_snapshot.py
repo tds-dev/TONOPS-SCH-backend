@@ -223,6 +223,9 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
         ship_dt = o.ShippingDate or o.DeadLine
         ship_date = ship_dt.date() if ship_dt else None
         ship_idx = _floor_working_idx(ship_date, ext_dates, date_to_ext) if ship_date else None
+        # 検査成績書納期（任意）を拡張稼働日インデックスへ変換する（非稼働日は直前稼働日へ丸め）。
+        rep_date = o.InspectionReportDeadLine.date() if o.InspectionReportDeadLine else None
+        rep_idx = _floor_working_idx(rep_date, ext_dates, date_to_ext) if rep_date else None
         orders[o.OrderID] = DayOrder(
             id=o.OrderID,
             no=o.WBSNumber,
@@ -231,6 +234,8 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             exclude_from_daily_cap=bool(prod.ExcludeFromDailyCap) if prod else False,
             shipping_day_idx=ship_idx,
             shipping_date=ship_date,
+            inspection_report_due_idx=rep_idx,
+            inspection_report_due_date=rep_date,
             priority=o.Priority,
             product_id=o.ProductID,
             preferred_worker_ids=set(o.worker_ids),
@@ -375,6 +380,29 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             if key not in first_seq_by_order_group or pp.SequenceNumber < first_seq_by_order_group[key]:
                 first_seq_by_order_group[key] = pp.SequenceNumber
 
+    # ---- 各オーダーの検査成績書納期に基づく前倒し情報（対象工程seq・前倒し稼働日数・対象工程の完了期限）
+    # 検査成績書納期 − 1稼働日 が出荷日基準の校正予定日より早い場合のみ、対象工程以前を前倒しする。
+    order_report_plan: dict[int, tuple[int, int, int]] = {}  # order_id -> (target_seq, shift_days, report_target_idx)
+    for oid, dorder in orders.items():
+        if dorder.inspection_report_due_idx is None or dorder.product_id is None:
+            continue
+        target_procs = [
+            pp for pp in by_product.get(dorder.product_id, [])
+            if getattr(pp, "IsInspectionReportTargetFlag", False)
+        ]
+        if not target_procs:
+            continue
+        main_target = max(target_procs, key=lambda p: p.SequenceNumber)
+        # 検査成績書納期の1稼働日前までに校正工程を完了させる。
+        report_target_idx = dorder.inspection_report_due_idx - 1
+        normal_cal_idx = (
+            dorder.shipping_day_idx - main_target.StandardOffsetDays
+            if dorder.shipping_day_idx is not None and main_target.StandardOffsetDays is not None
+            else None
+        )
+        shift_days = max(0, normal_cal_idx - report_target_idx) if normal_cal_idx is not None else 0
+        order_report_plan[oid] = (main_target.SequenceNumber, shift_days, report_target_idx)
+
     # ---- タスク構築
     tasks: dict[int, DayTask] = {}
     by_order_proc: dict[int, dict[int, Task]] = {}
@@ -395,6 +423,15 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             if dorder.shipping_day_idx is not None and std_offset is not None
             else None
         )
+        # 検査成績書納期がある場合、対象工程（校正）以前は前倒しシフトし、それ以降の工程は出荷日基準を維持する。
+        report_info = order_report_plan.get(t.OrderID)
+        if report_info is not None and pp is not None:
+            target_seq, shift_days, report_target_idx = report_info
+            if seq <= target_seq:
+                if std_day_idx is not None and shift_days > 0:
+                    std_day_idx = std_day_idx - shift_days
+                elif pp.IsInspectionReportTargetFlag and std_day_idx is None:
+                    std_day_idx = report_target_idx
 
         # 工程区分の先頭工程（または単独工程）かつ通常製品・数量>0のみ1日台数上限にカウントする。
         is_group_head = pg_id is None or first_seq_by_order_group.get((t.OrderID, pg_id)) == seq
@@ -432,6 +469,10 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             if t.DeadlineAt is not None
             else None
         )
+        # 検査成績書の完了対象工程（校正など）には、検査成績書納期−1稼働日の完了期限を課す。
+        if report_info is not None and pp is not None and pp.IsInspectionReportTargetFlag:
+            _, _, report_target_idx = report_info
+            deadline_idx = report_target_idx if deadline_idx is None else min(deadline_idx, report_target_idx)
 
         # 実行可能作業者のうち、この製品×工程区分で優先割当（教育）が有効な作業者を抽出する。
         prio_ids = (

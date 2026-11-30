@@ -85,6 +85,8 @@ class ResourceGroup(AuditMixin, SoftDeleteMixin, Base):
     ResourceGroupID = Column(Integer, primary_key=True, autoincrement=True)
     # 拠点の識別番号。既存データのID値と所属関係は維持する。
     LocationID = Column(Integer, ForeignKey("M_Locations.LocationID"), nullable=False)
+    # 使用対象の工程区分。NULLは全工程区分で共通利用可能。
+    ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=True)
     # 設備グループの表示名と画面での表示順。
     GroupName = Column(String(100), nullable=False)
     SortOrder = Column(Integer, nullable=False, default=1)
@@ -103,6 +105,8 @@ class Resource(AuditMixin, SoftDeleteMixin, Base):
     # 拠点の識別番号。既存データのID値と所属関係は維持する。
     LocationID = Column(Integer, ForeignKey("M_Locations.LocationID"), nullable=False)
     ResourceGroupID = Column(Integer, ForeignKey("M_ResourceGroups.ResourceGroupID"), nullable=True)
+    # 使用対象の工程区分。NULLは全工程区分で共通利用可能。
+    ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=True)
     # 設備の表示名。関連付けにはResourceIDを使う。
     ResourceName = Column(String(100), nullable=False)
     # 同時作業数。未設定（NULL）を許可し、初期値はNULLとする。
@@ -249,6 +253,8 @@ class ProductProcess(AuditMixin, Base):
     MaxLagDays = Column(Integer, nullable=True)
     # 工程終了直後に許容する最大連休日数（拠点休日と担当作業者の休みを含む）。NULLは制限なし。
     MaxHolidaysAfter = Column(Integer, nullable=True)
+    # 検査成績書発行のために完了が必要な対象工程（校正工程など）ならTrue。
+    IsInspectionReportTargetFlag = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     # 許可曜日は日曜0～土曜6。新規工程は全曜日を許可し、工程ごとに独立した一覧を持つ。
     AllowedWeekdaysJSON = Column(JSON, nullable=False, default=lambda: list(range(7)),
                                  server_default=text("'[0,1,2,3,4,5,6]'"))

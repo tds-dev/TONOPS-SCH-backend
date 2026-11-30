@@ -2,10 +2,10 @@
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import ProcessGroup, ProductProcess, ProductProcessGroupResource
+from app.models.masters import ProcessGroup, ProductProcess, ProductProcessGroupResource, Resource, ResourceGroup
 from app.services.product_validation import _name, _value
 from app.services.resource_order_service import _delete_ordered, _save_ordered
 
@@ -50,4 +50,13 @@ def delete_process_group(db: Session, original: ProcessGroup, user: str) -> None
     ).limit(1))
     if candidates is not None:
         raise HTTPException(409, "製品のリソース候補から参照されている工程区分は削除できません。先に候補を削除してください。")
+    # リソースまたはリソースグループの対象工程区分として参照されている場合も削除を防ぐ。
+    used_resource = db.scalar(select(Resource.ResourceID).where(
+        Resource.ProcessGroupID == original.ProcessGroupID, Resource.DeleteFlag == false(),
+    ).limit(1))
+    used_rgroup = db.scalar(select(ResourceGroup.ResourceGroupID).where(
+        ResourceGroup.ProcessGroupID == original.ProcessGroupID, ResourceGroup.DeleteFlag == false(),
+    ).limit(1))
+    if used_resource is not None or used_rgroup is not None:
+        raise HTTPException(409, "リソースまたはリソースグループの対象工程区分として参照されているため削除できません。先にリソース側の設定を変更してください。")
     _delete_ordered(db, ProcessGroup, original, user)

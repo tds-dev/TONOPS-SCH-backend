@@ -66,6 +66,9 @@ class DayOrder:
     # 出荷基準日の拡張稼働日インデックス（計画期間外も含む）。Noneは出荷日未指定。
     shipping_day_idx: int | None = None
     shipping_date: date | None = None
+    # 検査成績書納期の拡張稼働日インデックス（計画期間外も含む）。Noneは未指定。
+    inspection_report_due_idx: int | None = None
+    inspection_report_due_date: date | None = None
     priority: int = 50
     product_id: int | None = None
     # T_OrderWorkersで事前指定された担当作業者ID群。

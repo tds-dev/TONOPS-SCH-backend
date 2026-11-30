@@ -111,9 +111,83 @@ def _delete_ordered(db: Session, model: type[OrderedMaster], original: OrderedMa
     db.flush()
 
 
-# リソースの登録・更新時に、拠点・稼働上限時間・1始まりの表示順をまとめて処理する。
+# リソース・リソースグループ共通の対象工程区分を確認する（NULLは全工程区分共通として許可）。
+def _validate_target_process_group(db: Session, location_id: int | None, process_group_id: int | None) -> None:
+    if process_group_id is None:
+        return
+    group = db.get(ProcessGroup, process_group_id)
+    if group is None or group.DeleteFlag or group.LocationID != location_id:
+        raise HTTPException(422, "同じ拠点の有効な工程区分を指定してください。")
+
+
+# 既存製品のリソース候補で使用中の工程区分と矛盾する変更を防ぐ。
+def _protect_mismatched_group_resource_reference(
+    db: Session, column: Any, identifier: int, process_group_id: int | None
+) -> None:
+    if process_group_id is None:
+        return
+    mismatched = db.scalar(
+        select(ProductProcessGroupResource.ProductProcessGroupResourceID)
+        .where(column == identifier, ProductProcessGroupResource.ProcessGroupID != process_group_id)
+        .limit(1)
+    )
+    if mismatched is not None:
+        raise HTTPException(
+            409,
+            "別の工程区分の製品リソース候補で使用中です。先に製品側のリソース候補設定を変更してください。",
+        )
+
+
+# リソース保存時に所属拠点・能力値・対象工程区分・所属グループとの整合を確認する。
+def _validate_resource_write(db: Session, original: Resource | None, values: dict[str, Any]) -> None:
+    validate_resource_location_write(db, original, values)
+    location_id = original.LocationID if original is not None else values.get("LocationID")
+    process_group_id = values["ProcessGroupID"] if "ProcessGroupID" in values else getattr(original, "ProcessGroupID", None)
+    resource_group_id = values["ResourceGroupID"] if "ResourceGroupID" in values else getattr(original, "ResourceGroupID", None)
+    _validate_target_process_group(db, location_id, process_group_id)
+    if resource_group_id is not None:
+        rgroup = db.get(ResourceGroup, resource_group_id)
+        if rgroup is None or rgroup.DeleteFlag or rgroup.LocationID != location_id:
+            raise HTTPException(422, "同じ拠点の有効なリソースグループを指定してください。")
+        # 所属グループに工程区分が指定されている場合、別区分のリソースは所属させない。
+        if rgroup.ProcessGroupID is not None and process_group_id is not None and rgroup.ProcessGroupID != process_group_id:
+            raise HTTPException(422, "所属リソースグループの対象工程区分と異なる工程区分は指定できません。")
+    if original is not None:
+        _protect_mismatched_group_resource_reference(
+            db, ProductProcessGroupResource.ResourceID, original.ResourceID, process_group_id
+        )
+
+
+# リソースグループ保存時に対象工程区分・所属リソース・製品候補との整合を確認する。
+def _validate_resource_group_write(db: Session, original: ResourceGroup | None, values: dict[str, Any]) -> None:
+    location_id = original.LocationID if original is not None else values.get("LocationID")
+    process_group_id = values["ProcessGroupID"] if "ProcessGroupID" in values else getattr(original, "ProcessGroupID", None)
+    _validate_target_process_group(db, location_id, process_group_id)
+    if original is not None and process_group_id is not None:
+        _protect_mismatched_group_resource_reference(
+            db, ProductProcessGroupResource.ResourceGroupID, original.ResourceGroupID, process_group_id
+        )
+        # すでに別工程区分が設定されている所属リソースがある場合は変更を止める。
+        mismatched_member = db.scalar(
+            select(Resource.ResourceID)
+            .where(
+                Resource.ResourceGroupID == original.ResourceGroupID,
+                Resource.DeleteFlag == false(),
+                Resource.ProcessGroupID.is_not(None),
+                Resource.ProcessGroupID != process_group_id,
+            )
+            .limit(1)
+        )
+        if mismatched_member is not None:
+            raise HTTPException(
+                409,
+                "異なる工程区分が設定された所属リソースが存在します。先にリソース側の対象工程区分を変更してください。",
+            )
+
+
+# リソースの登録・更新時に、拠点・稼働上限時間・対象工程区分・1始まりの表示順をまとめて処理する。
 def save_resource(db: Session, original: Resource | None, values: dict[str, Any], user: str) -> Resource:
-    return _save_ordered(db, Resource, original, values, user, validate_extra=validate_resource_location_write)
+    return _save_ordered(db, Resource, original, values, user, validate_extra=_validate_resource_write)
 
 
 # リソースを論理削除し、同拠点の残りリソースの表示順を連番へ整える。
@@ -122,11 +196,11 @@ def delete_resource(db: Session, original: Resource, user: str) -> None:
     _delete_ordered(db, Resource, original, user)
 
 
-# リソースグループの登録・更新時に、1始まりの表示順を連番として保存する。
+# リソースグループの登録・更新時に、対象工程区分・1始まりの表示順を連番として保存する。
 def save_resource_group(
     db: Session, original: ResourceGroup | None, values: dict[str, Any], user: str
 ) -> ResourceGroup:
-    return _save_ordered(db, ResourceGroup, original, values, user)
+    return _save_ordered(db, ResourceGroup, original, values, user, validate_extra=_validate_resource_group_write)
 
 
 # リソースグループを論理削除し、同拠点の残りグループの表示順を連番へ整える。
