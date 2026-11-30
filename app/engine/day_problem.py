@@ -95,6 +95,8 @@ class DayTask:
     sequence_number: int
     # 同一オーダー内で同一作業者とする工程区分ID。Noneは単独区分扱い。
     process_group_id: int | None = None
+    # 工程区分の先頭工程（または単独工程）ならTrue。1工程区分につき1回だけ評価する項目に使用。
+    is_group_head: bool = True
     # 工程区分の先頭工程かつ日上限対象製品の場合のみTrue。
     counts_for_daily_cap: bool = True
     # 工程区分の先頭工程かつリソース必須工程の場合のみTrue（1工程区分につき1回だけリソース上限へカウント）。
@@ -105,6 +107,8 @@ class DayTask:
     duration_days: int = 1
     # 実行可能な作業者ID一覧（スキルマップ＋オーダー指定作業者で絞り込み済み）。
     eligible_worker_ids: list[int] = field(default_factory=list)
+    # 教育対象などで優先的に割り当てる作業者ID集合（eligible_worker_idsの部分集合）。
+    priority_worker_ids: set[int] = field(default_factory=set)
     # 製品×工程区分に設備候補が登録されているか。区分未指定の既存工程は工程候補を参照する。
     requires_resource: bool = False
     # 実行可能な設備・治具リソースID一覧（単体指定とグループ展開を重複除去して保持）。

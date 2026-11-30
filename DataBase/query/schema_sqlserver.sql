@@ -1,4 +1,4 @@
--- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可へ変更。
+-- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap、教育向け優先割当IsPriorityを含む）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可へ変更。
 -- 2026-11-26: M_Resources.CapacityをNULL許可とし、M_Resources.DailyCapacityQuantityとM_ProductProcesses.MaxHolidaysAfterを反映。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名。T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除。
 -- 2026-11-24: 日単位計算モード（フェーズ1）対応。M_ProcessGroupsを追加し、製品・工程・作業者の日次列とT_PlanAssignmentsのResourceID/WorkerIDのNULL許可を反映。
 -- 2026-11-20: T_Orders.WorkerIDを廃止し、監査列のないT_OrderWorkersで複数の担当者を保持する。
@@ -385,26 +385,32 @@ CREATE TABLE [M_WorkerSkillMap] (
 	[WorkerID] INTEGER NOT NULL, 
 	[ProductProcessID] INTEGER NOT NULL, 
 	[CanExecute] BIT NOT NULL, 
+	-- 教育対象などで優先的に割り当てる場合は1、通常は0。担当不可の行では1にしない。
+	[IsPriority] BIT NOT NULL DEFAULT 0, 
 	[MaxDailyProcessQuantity] NUMERIC(18, 3) NULL, 
 	[Remarks] NVARCHAR(500) NULL, 
 	CONSTRAINT [PK_M_WorkerSkillMap] PRIMARY KEY ([WorkerSkillMapID]), 
 	CONSTRAINT [UQ_M_WorkerSkillMap_WorkerID_ProductProcessID] UNIQUE ([WorkerID], [ProductProcessID]), 
+	CONSTRAINT [CK_M_WorkerSkillMap_PriorityRequiresCanExecute] CHECK (CanExecute = 1 OR IsPriority = 0), 
 	CONSTRAINT [CK_M_WorkerSkillMap_MaxDailyProcessQuantity] CHECK (MaxDailyProcessQuantity IS NULL OR MaxDailyProcessQuantity > 0), 
 	CONSTRAINT [FK_M_WorkerSkillMap_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID]), 
 	CONSTRAINT [FK_M_WorkerSkillMap_ProductProcessID_M_ProductProcesses] FOREIGN KEY([ProductProcessID]) REFERENCES [M_ProductProcesses] ([ProductProcessID]) ON DELETE CASCADE
 );
 GO
 
--- 日単位計画の作業者スキルマップ。作業者×製品×工程区分の担当可否を保持する。
+-- 日単位計画の作業者スキルマップ。作業者×製品×工程区分の担当可否と教育向け優先割当を保持する。
 CREATE TABLE [M_WorkerProcessGroupSkillMap] (
 	[WorkerProcessGroupSkillMapID] INTEGER NOT NULL IDENTITY, 
 	[WorkerID] INTEGER NOT NULL, 
 	[ProductID] INTEGER NOT NULL, 
 	[ProcessGroupID] INTEGER NOT NULL, 
 	[CanExecute] BIT NOT NULL, 
+	-- 教育対象などで優先的に割り当てる場合は1、通常は0。担当不可の行では1にしない。
+	[IsPriority] BIT NOT NULL DEFAULT 0, 
 	[Remarks] NVARCHAR(500) NULL, 
 	CONSTRAINT [PK_M_WorkerProcessGroupSkillMap] PRIMARY KEY ([WorkerProcessGroupSkillMapID]), 
 	CONSTRAINT [UQ_M_WorkerProcessGroupSkillMap_WorkerID_ProductID_ProcessGroupID] UNIQUE ([WorkerID], [ProductID], [ProcessGroupID]), 
+	CONSTRAINT [CK_M_WorkerProcessGroupSkillMap_PriorityRequiresCanExecute] CHECK (CanExecute = 1 OR IsPriority = 0), 
 	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID]), 
 	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_ProductID_M_Product] FOREIGN KEY([ProductID]) REFERENCES [M_Product] ([ProductID]) ON DELETE CASCADE, 
 	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])

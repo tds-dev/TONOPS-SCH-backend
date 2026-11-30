@@ -323,12 +323,13 @@ class Worker(SoftDeleteMixin, Base):
 
 
 class WorkerSkillMap(Base):
-    """作業者と製品工程の担当可否・工程別日上限。全工程分の組合せを保存する。"""
+    """作業者と製品工程の担当可否・優先割当・工程別日上限。全工程分の組合せを保存する。"""
 
     __tablename__ = "M_WorkerSkillMap"
-    # 同じ担当関係を重複させず、設定する工程別日上限は正の数量に限定する。
+    # 同じ担当関係を重複させず、担当不可時の優先指定を防ぎ、設定する工程別日上限は正の数量に限定する。
     __table_args__ = (
         UniqueConstraint("WorkerID", "ProductProcessID"),
+        CheckConstraint("CanExecute = 1 OR IsPriority = 0", name="PriorityRequiresCanExecute"),
         CheckConstraint("MaxDailyProcessQuantity IS NULL OR MaxDailyProcessQuantity > 0", name="MaxDailyProcessQuantity"),
     )
     # 担当関係の識別番号と、作業者・製品工程への参照。
@@ -337,28 +338,33 @@ class WorkerSkillMap(Base):
     ProductProcessID = Column(
         Integer, ForeignKey("M_ProductProcesses.ProductProcessID", ondelete="CASCADE"), nullable=False
     )
-    # 新しい担当関係は不可から開始する。工程別日上限のNULLは追加制限なし。
+    # 新しい担当関係は不可・通常優先度から開始する。工程別日上限のNULLは追加制限なし。
     CanExecute = Column(Boolean, nullable=False, default=False)
+    # 教育対象などで優先的に割り当てる場合はTrue。担当不可（CanExecute=False）のときは常にFalse。
+    IsPriority = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     MaxDailyProcessQuantity = Column(Numeric(18, 3), nullable=True)
     # 担当不可の理由などを記録する補足。
     Remarks = Column(String(500), nullable=True)
 
 
-# 日単位計画では、作業者の担当可否を製品×工程区分の単位で管理する。
+# 日単位計画では、作業者の担当可否と教育向け優先割当を製品×工程区分の単位で管理する。
 class WorkerProcessGroupSkillMap(Base):
-    """作業者と製品×工程区分の担当可否。日単位計算のスキルマップを保持する。"""
+    """作業者と製品×工程区分の担当可否・優先割当。日単位計算のスキルマップを保持する。"""
 
     __tablename__ = "M_WorkerProcessGroupSkillMap"
     __table_args__ = (
         UniqueConstraint("WorkerID", "ProductID", "ProcessGroupID"),
+        CheckConstraint("CanExecute = 1 OR IsPriority = 0", name="PriorityRequiresCanExecute"),
     )
     # 担当関係の識別番号と、作業者・製品・工程区分への参照。
     WorkerProcessGroupSkillMapID = Column(Integer, primary_key=True, autoincrement=True)
     WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
     ProductID = Column(Integer, ForeignKey("M_Product.ProductID", ondelete="CASCADE"), nullable=False)
     ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=False)
-    # 新しい担当関係は不可から開始する。
+    # 新しい担当関係は不可・通常優先度から開始する。
     CanExecute = Column(Boolean, nullable=False, default=False)
+    # 教育対象などで優先的に割り当てる場合はTrue。担当不可（CanExecute=False）のときは常にFalse。
+    IsPriority = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     # 担当不可の理由などを記録する補足。
     Remarks = Column(String(500), nullable=True)
 

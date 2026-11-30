@@ -141,7 +141,22 @@ def worker_working_time(db: Session, worker_id: int, start: datetime, end: datet
                                [ExceptionSpec(row.StartAt, row.EndAt) for row in exceptions], start, end, tz)
 
 
-# 同じ拠点の製品工程だけへ担当可否・日上限・備考を保存し、監査列のない既存定義を維持する。
+# 工程単位・工程区分単位スキルマップ共通の担当可否・優先割当フラグを検証し、担当不可時は優先を自動解除する。
+def _validate_skill_flags(original: Any, values: dict[str, Any]) -> None:
+    can_execute = _value(original, values, "CanExecute", False)
+    if not isinstance(can_execute, bool):
+        raise HTTPException(422, "担当可否を指定してください。")
+    is_priority = _value(original, values, "IsPriority", False)
+    if not isinstance(is_priority, bool):
+        raise HTTPException(422, "優先割当を指定してください。")
+    # 担当不可の行では優先割当を有効にできない。担当可能を外した場合は優先割当も自動で解除する。
+    if not can_execute and is_priority:
+        if values.get("IsPriority") is True:
+            raise HTTPException(422, "担当可能が有効な場合のみ優先割当を設定できます。")
+        values["IsPriority"] = False
+
+
+# 同じ拠点の製品工程だけへ担当可否・優先割当・日上限・備考を保存し、監査列のない既存定義を維持する。
 def save_worker_skill_map(db: Session, original: WorkerSkillMap | None, values: dict[str, Any], _user: str) -> WorkerSkillMap:
     worker_id = _value(original, values, "WorkerID")
     worker = _worker(db, worker_id)
@@ -161,9 +176,7 @@ def save_worker_skill_map(db: Session, original: WorkerSkillMap | None, values: 
     ))
     if duplicate is not None and (original is None or duplicate != original.WorkerSkillMapID):
         raise HTTPException(409, "この工程のスキルマップは登録済みです。一覧から編集してください。")
-    can_execute = _value(original, values, "CanExecute", False)
-    if not isinstance(can_execute, bool):
-        raise HTTPException(422, "担当可否を指定してください。")
+    _validate_skill_flags(original, values)
     # 工程別の日上限は正の数量・小数第3位まで。未設定は上限なしとして保持する。
     validate_max_daily_quantity(_value(original, values, "MaxDailyProcessQuantity"), "1日の生産上限")
     _optional_text(original, values, "Remarks", "備考", 500)
@@ -221,9 +234,7 @@ def save_worker_process_group_skill_map(
     ))
     if duplicate is not None and (original is None or duplicate != original.WorkerProcessGroupSkillMapID):
         raise HTTPException(409, "この製品・工程区分のスキルマップは登録済みです。一覧から編集してください。")
-    can_execute = _value(original, values, "CanExecute", False)
-    if not isinstance(can_execute, bool):
-        raise HTTPException(422, "担当可否を指定してください。")
+    _validate_skill_flags(original, values)
     _optional_text(original, values, "Remarks", "備考", 500)
     if original is None:
         row = WorkerProcessGroupSkillMap(**values)

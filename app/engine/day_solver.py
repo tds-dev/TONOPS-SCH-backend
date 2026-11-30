@@ -34,6 +34,7 @@ DAY_DEFAULT_WEIGHTS = {
     "lateness": 1_000_000,
     "late_shift": 300,
     "early_shift": 100,
+    "worker_priority": 50,
     "makespan": 1,
     "stability": 0,
 }
@@ -362,6 +363,9 @@ def _add_objective(ctx: _DayBuildContext) -> None:
     late_w = max(DAY_DEFAULT_WEIGHTS["lateness"], ctx.weight("lateness"))
     late_shift_w = ctx.weight("late_shift")
     early_shift_w = ctx.weight("early_shift")
+    # 計算設定JSONのcamelCase（workerPriority）でも重みを上書きできるようにする。
+    worker_priority_raw = p.weights.get("workerPriority")
+    worker_priority_w = int(worker_priority_raw) if worker_priority_raw is not None else ctx.weight("worker_priority")
     mk_w = ctx.weight("makespan")
     stab_w = ctx.weight("stability")
 
@@ -409,6 +413,17 @@ def _add_objective(ctx: _DayBuildContext) -> None:
         elif mk_w:
             # 「出荷日何日前を作業日目安とするか」が未設定のタスクは、不要に後ろへ寄らないよう開始日に微小ペナルティを付ける。
             ctx.add_penalty(tv.start_day, mk_w)
+
+        # 教育対象の優先作業者が候補にいる場合、工程区分ごとに1回だけ非優先作業者の選択へペナルティを課す。
+        if worker_priority_w and task.is_group_head and task.priority_worker_ids:
+            non_priority_vars = [
+                wv for wid, wv in tv.worker_vars.items()
+                if wid not in task.priority_worker_ids
+            ]
+            has_priority_candidate = any(wid in task.priority_worker_ids for wid in tv.worker_vars)
+            if has_priority_candidate and non_priority_vars:
+                for wv in non_priority_vars:
+                    ctx.add_penalty(wv, worker_priority_w)
 
         # REPAIRスコープ時は前回計画からの作業日・作業者変更を抑える。
         if stab_w and task.hint is not None:

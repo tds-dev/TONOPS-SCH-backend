@@ -274,8 +274,10 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
 
     # ---- スキルマップ（工程区分ありは製品×工程区分単位、区分未指定は従来の工程単位を参照）
     skill_workers: dict[int, list[int]] = {}
+    priority_workers: dict[int, set[int]] = {}
     if processes and worker_ids:
         group_skill_workers: dict[tuple[int, int], list[int]] = {}
+        group_priority_workers: dict[tuple[int, int], set[int]] = {}
         skill_product_ids = {pp.ProductID for pp in processes.values() if pp.ProcessGroupID is not None}
         for batch in chunks(skill_product_ids):
             for gsm in db.scalars(
@@ -285,15 +287,19 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
                 )
             ):
                 if gsm.WorkerID in workers:
-                    group_skill_workers.setdefault((gsm.ProductID, gsm.ProcessGroupID), []).append(gsm.WorkerID)
+                    key = (gsm.ProductID, gsm.ProcessGroupID)
+                    group_skill_workers.setdefault(key, []).append(gsm.WorkerID)
+                    # 教育対象などで優先割当が有効な作業者を収集する。
+                    if gsm.IsPriority:
+                        group_priority_workers.setdefault(key, set()).add(gsm.WorkerID)
         for key in group_skill_workers:
             group_skill_workers[key].sort()
 
         for pp in processes.values():
             if pp.ProcessGroupID is not None:
-                skill_workers[pp.ProductProcessID] = list(
-                    group_skill_workers.get((pp.ProductID, pp.ProcessGroupID), [])
-                )
+                key = (pp.ProductID, pp.ProcessGroupID)
+                skill_workers[pp.ProductProcessID] = list(group_skill_workers.get(key, []))
+                priority_workers[pp.ProductProcessID] = set(group_priority_workers.get(key, set()))
 
         # 工程区分未指定の工程だけは従来の工程単位スキルマップから担当可能作業者を取得する。
         ungrouped_skill_ppids = [pp.ProductProcessID for pp in processes.values() if pp.ProcessGroupID is None]
@@ -427,6 +433,12 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             else None
         )
 
+        # 実行可能作業者のうち、この製品×工程区分で優先割当（教育）が有効な作業者を抽出する。
+        prio_ids = (
+            {wid for wid in candidates if wid in priority_workers.get(pp.ProductProcessID, set())}
+            if pp is not None
+            else set()
+        )
         dtask = DayTask(
             id=t.TaskID,
             order_id=t.OrderID,
@@ -435,12 +447,14 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             product_process_id=t.ProductProcessID,
             sequence_number=seq,
             process_group_id=pg_id,
+            is_group_head=is_group_head,
             counts_for_daily_cap=counts_cap,
             counts_for_resource_cap=counts_res_cap,
             standard_offset_days=std_offset,
             standard_day_idx=std_day_idx,
             duration_days=dur_days,
             eligible_worker_ids=candidates,
+            priority_worker_ids=prio_ids,
             requires_resource=requires_res,
             eligible_resource_ids=list(process_resources.get(pp.ProductProcessID, [])) if pp is not None else [],
             release_day_idx=release_idx,
