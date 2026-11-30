@@ -6,10 +6,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
 
 from sqlalchemy import inspect
 
@@ -199,17 +200,35 @@ def write_calculation_log(
     scope: str,
     inputs: CalculationInputs,
     problem: Problem | DayProblem,
-    result: "SolveResult",
+    result: "SolveResult | None",
     saved: SavedCalculation | None,
+    progress: dict[str, Any],
+    final_unassigned_task_ids: list[int],
+    *,
+    manual_edit: dict[str, Any] | None = None,
 ) -> None:
-    """確定した計算実行を一時ファイルへ書き、完了したファイルをResultへ公開する。"""
+    """確定した計算または手動割付を、一時ファイル経由でResultへ公開する。"""
     temporary_path = None
     try:
-        filename = f"calculation_{as_jst(started_at):%Y%m%d_%H%M%S}_JST_run-{run_id}.txt"
+        if manual_edit is not None:
+            # 同時に保存された手動編集も、実行ID・保存日時・識別子で別々のログに残す。
+            edited_at = as_jst(manual_edit["saved_at"])
+            filename = f"manual_{edited_at:%Y%m%d_%H%M%S_%f}_JST_run-{run_id}_{uuid4().hex[:8]}.txt"
+        else:
+            filename = f"calculation_{as_jst(started_at):%Y%m%d_%H%M%S}_JST_run-{run_id}.txt"
         day_mode = isinstance(problem, DayProblem)
-        assigned_task_ids = {assignment.task_id for assignment in result.assignments}
+        # 手動のレビューでは、元の探索結果と手動保存後の計画を混同しない。
+        solver_unassigned = (
+            sorted(problem.tasks.keys() - {assignment.task_id for assignment in result.assignments})
+            if result is not None else None
+        )
+        try:
+            solver_version = version("ortools")
+        except PackageNotFoundError:
+            solver_version = None
         payload = {
-            "format_version": 2,
+            "format_version": 3,
+            "record_type": "MANUAL_EDIT" if manual_edit is not None else "SOLVER_RUN",
             "review_request": [
                 "この計算結果をレビューし、制約違反、未割付の原因、納期遅れ、結果を改善できる箇所を調べてください。",
                 "指摘には根拠の項目名と対象のオーダー・タスク・作業者・設備のIDを添えてください。",
@@ -220,7 +239,8 @@ def write_calculation_log(
                 "run_id": run_id, "status": status, "scope": scope,
                 "mode": "DAY" if day_mode else "MINUTE",
                 "started_at": started_at, "ended_at": ended_at,
-                "solver": "OR-Tools CP-SAT", "solver_version": version("ortools"),
+                "solver": "OR-Tools CP-SAT", "solver_version": solver_version,
+                "progress": progress,
             },
             "reading_guide": {
                 "timezone": "Asia/Tokyo",
@@ -240,8 +260,10 @@ def write_calculation_log(
                 "locks": "計算入力のlockには確定期間による固定を含む。保存結果のIsLockedはDBのロックフラグ。",
                 "dependencies": "predは先行、succは後続のタスクID。FSは先行の終了から後続の開始。",
                 "source_rows": "計算準備で参照したDB行。実際に適用した条件はsolver_inputを参照。",
-                "unassigned": "計算エンジンが返した割付に含まれないタスクID。解が得られなかった場合は全対象ID。",
-                "saved_result": "保存に使った日時・評価指標・違反。nullは今回の計算で割付を保存していないことを示す。",
+                "unassigned": "unassigned_task_idsは探索結果の未割付。final_unassigned_task_idsは既存割付の保持や手動保存を反映した計画上の未割付。",
+                "saved_result": "自動または手動で保存した割付・評価指標・違反。nullは割付の保存がなかったことを示す。",
+                "timing": "run.progressのinputSecondsは入力取得、modelSecondsはモデル組立、wallTimeは探索、saveSecondsは結果保存処理、commitSecondsは最終確定の実測秒数。",
+                "manual_edit": "手動保存のログではrunは元の自動計算、solver_inputは手動保存時点の制約、saved_resultは手動保存後の計画全体を示す。",
                 "violation_severity": "saved_result.violationsのseverityは計算後の課題の重要度。未割付は計算時にSOFT、計算後の課題ではHARDとして扱う。",
             },
             "model_rules": _constraint_guide(day_mode),
@@ -249,8 +271,10 @@ def write_calculation_log(
             "input_details": inputs.details,
             "solver_input": problem,
             "solver_result": result,
-            "unassigned_task_ids": sorted(problem.tasks.keys() - assigned_task_ids),
+            "unassigned_task_ids": solver_unassigned,
+            "final_unassigned_task_ids": final_unassigned_task_ids,
             "saved_result": saved,
+            "manual_edit": manual_edit,
         }
         RESULT_DIR.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(

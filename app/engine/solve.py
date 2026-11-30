@@ -13,6 +13,7 @@ from dataclasses import replace
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import get_settings
 from app.core.timeutil import jst_now
 from app.engine.calculation_log import CalculationInputs, SavedCalculation, write_calculation_log
 from app.engine.common.result import SAssignment, Violation
@@ -124,7 +125,7 @@ def _progress_writer(factory: sessionmaker, run_id: int) -> Callable[[dict], Non
         with factory() as s:
             run = s.get(SolverRun, run_id)
             if run is not None:
-                run.ProgressJSON = progress
+                run.ProgressJSON = {**(run.ProgressJSON or {}), **progress}
                 s.commit()
 
     return write
@@ -152,49 +153,83 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
     from app.engine.minute.solver import solve_problem
 
     factory = session_factory or sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    settings = get_settings()
+    run_started = time.perf_counter()
     run = db.get(SolverRun, run_id)
     plan = db.get(Plan, run.PlanID)
     run.Status, run.StartAt = "RUNNING", run.StartAt or jst_now()
     started_at, scope = run.StartAt, run.Scope
+    run.ProgressJSON = {
+        "timeLimitSeconds": settings.solver_max_time_seconds,
+        "relativeGapLimit": settings.solver_relative_gap_limit,
+    }
     db.commit()
     calculation_inputs = CalculationInputs()
     saved = None
     result = None
+    final_task_ids: set[int] = set()
     try:
         # 計算設定の時間単位に応じて、日次バケット方式と分単位方式を切り替える。
-        problem: Problem | DayProblem
+        inputs_started = time.perf_counter()
         if is_day_mode(db, plan):
             problem = build_day_problem(db, plan, scope, calculation_inputs=calculation_inputs)
-            run.TaskCount = len(problem.tasks)
-            db.commit()
-            result = solve_day_problem(
-                problem,
-                on_progress=_progress_writer(factory, run_id),
-                should_stop=_cancel_checker(factory, run_id),
-            )
         else:
             problem = build_problem(db, plan, scope, calculation_inputs=calculation_inputs)
-            run.TaskCount = len(problem.tasks)
-            db.commit()
-            result = solve_problem(
-                problem,
-                on_progress=_progress_writer(factory, run_id),
-                should_stop=_cancel_checker(factory, run_id),
-            )
+        run.TaskCount = len(problem.tasks)
+        run.ProgressJSON = {**run.ProgressJSON, "inputSeconds": round(time.perf_counter() - inputs_started, 3)}
+        db.commit()
+        on_progress = _progress_writer(factory, run_id)
+        should_stop = _cancel_checker(factory, run_id)
+        if isinstance(problem, DayProblem):
+            result = solve_day_problem(problem, on_progress=on_progress, should_stop=should_stop)
+        else:
+            result = solve_problem(problem, on_progress=on_progress, should_stop=should_stop)
+        save_started = time.perf_counter()
         db.refresh(run)
         feasible = result.status in ("OPTIMAL", "FEASIBLE")
-        if feasible:
+        # 解がなかった場合や割付0件の解の場合に、前回の計画を消さない。
+        if result.assignments:
+            final_task_ids = {assignment.task_id for assignment in result.assignments}
+        else:
+            final_task_ids = set(db.scalars(
+                select(PlanAssignment.TaskID).where(PlanAssignment.PlanID == run.PlanID)
+            ))
+        if feasible and (result.assignments or not final_task_ids):
             saved = write_results(db, plan, problem, result.assignments, run.RequestedBy)
+            db.flush()
+        retained = saved is None and bool(final_task_ids)
+        scheduled = len(problem.tasks.keys() & final_task_ids)
+        if run.Status == "CANCELLED":
+            result.stop_reason = "CANCELLED"
+        elif feasible:
+            run.Status = "SUCCEEDED"
+        else:
+            run.Status = "FAILED"
+            if result.stop_reason == "TIME_LIMIT":
+                run.ErrorMessage = "時間内に実行可能解が得られませんでした。"
+            else:
+                reason = {
+                    "UNKNOWN": "実行可能解が得られませんでした。",
+                    "INFEASIBLE": "条件を満たす解が存在しません。",
+                    "MODEL_INVALID": "計算モデルが不正です。",
+                }.get(result.status, result.status)
+                run.ErrorMessage = " ".join([reason, *result.notes])
         run.SolverStatus = result.status
         run.ObjectiveValue, run.BestBound = result.objective, result.bound
         run.ProgressJSON = {
             **(run.ProgressJSON or {}), "wallTime": round(result.wall_time, 2),
-            "scheduled": len(result.assignments), "notes": result.notes,
+            "objective": result.objective, "bound": result.bound,
+            "modelSeconds": round(result.model_seconds, 3),
+            "saveSeconds": round(time.perf_counter() - save_started, 3) if saved is not None else None,
+            "firstSolutionSeconds": (
+                round(result.first_solution_seconds, 3) if result.first_solution_seconds is not None else None
+            ),
+            "solutions": result.solutions,
+            "stopReason": result.stop_reason, "relativeGap": result.relative_gap,
+            "scheduled": scheduled, "unscheduled": len(problem.tasks) - scheduled,
+            "solverScheduled": len(result.assignments),
+            "resultSaved": saved is not None, "existingAssignmentsRetained": retained, "notes": result.notes,
         }
-        if run.Status != "CANCELLED":
-            run.Status = "SUCCEEDED" if feasible else "FAILED"
-        if not feasible:
-            run.ErrorMessage = f"Solver status {result.status}. " + "; ".join(result.notes)
     except Exception:
         db.rollback()
         result = None
@@ -204,10 +239,16 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
     ended_at = jst_now()
     run.EndAt = ended_at
     finished_status = run.Status
+    completed_progress = dict(run.ProgressJSON or {})
+    commit_started = time.perf_counter()
     db.commit()
     # 完了結果は解の有無にかかわらず出力し、中止時は最良解が保存された実行だけを出力する。
     if result is not None and (finished_status != "CANCELLED" or saved is not None):
+        # 確定に要した時間はコミット後に取得できるため、ファイルへ記録する。
+        completed_progress["commitSeconds"] = round(time.perf_counter() - commit_started, 3)
+        completed_progress["totalSeconds"] = round(time.perf_counter() - run_started, 3)
         write_calculation_log(
-            run_id, finished_status, started_at, ended_at, scope, calculation_inputs, problem, result, saved
+            run_id, finished_status, started_at, ended_at, scope, calculation_inputs, problem, result, saved,
+            completed_progress, sorted(problem.tasks.keys() - final_task_ids),
         )
     return run

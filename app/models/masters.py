@@ -171,7 +171,7 @@ class CalculationSetting(AuditMixin, Base):
     # 計算設定の表示名と、計算の時間単位。既定は日単位計算とする。
     CalculationSettingName = Column(String(100), nullable=False)
     TimeUnit = Column(String(10), nullable=False, default="DAY")
-    # 納期・段取りなどの評価の重み。計算時間の上限は設けない。
+    # 納期・段取りなどの評価の重み。探索時間の上限はサーバー共通設定で管理する。
     ObjectiveWeightsJSON = Column(JSON, nullable=False, default=dict)
     FrozenWindowHours = Column(Integer, nullable=False, default=0)
     IsDefault = Column(Boolean, nullable=False, default=False)

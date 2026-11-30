@@ -111,6 +111,8 @@ copy .env.example .env
 | `DATABASE_URL` | `mssql+pyodbc://@localhost/TONOPS-SCH?driver=ODBC+Driver+17+for+SQL+Server` | 接続先。ユーザー名なし = Windows 認証 |
 | `CORS_ORIGINS` | `http://localhost:4200` | API を呼び出せるオリジン（カンマ区切り） |
 | `WORKER_POLL_SECONDS` | `2` | ワーカーが計算依頼を確認する間隔（秒） |
+| `SOLVER_MAX_TIME_SECONDS` | `60` | 日単位・分単位の探索時間の上限（秒） |
+| `SOLVER_RELATIVE_GAP_LIMIT` | `0.05` | 評価値と理論上の下限の相対差。0.05 は 5%、0 は許容差による打ち切りなし |
 
 接続先の例（`.env.example` にも記載）:
 
@@ -215,10 +217,12 @@ python -m app.worker
    `{"locationId": 1, "startAt": "2026-11-16T06:00:00+09:00", "endAt": "2026-11-21T06:00:00+09:00", "planName": "11月第3週_確認用計画"}`
    （オフセットなしの日時も日本時間として扱います。同じ拠点内で重複しない計画名を指定してください）
 2. `POST /api/v1/plans/{planId}/solve` に `{"scope": "FULL"}`
-   （ワーカーなしで試す場合は `{"scope": "FULL", "wait": true}`。計算時間上限の指定はありません）
-3. `GET /api/v1/solver-runs/{runId}` で `status` が `SUCCEEDED` になるまで確認
+   （ワーカーなしで試す場合は `{"scope": "FULL", "wait": true}`。探索時間はサーバー共通設定に従います）
+3. `GET /api/v1/solver-runs/{runId}` で終了状態と `progressJSON.stopReason`、割付・未割付の件数を確認
 4. `GET /api/v1/plans/{planId}/board`、`/kpis`、`/violations` で結果を確認
 5. `POST /api/v1/plans/{planId}/approve` → `GET /api/v1/dispatch?locationId=1&date=2026-11-16`
+
+探索上限までに実行可能解が得られた場合は最良解を保存し、残りは計画ボードの「未割付タスク」から配置できます。解が得られなかった場合も `Result/calculation_*.txt` を出力します。打ち切り後などに手動割付を保存すると、計画全体の割付・未割付・課題を `Result/manual_*.txt` に記録します。探索上限の時間には入力取得、モデル組立、結果保存を含みません。
 
 ---
 

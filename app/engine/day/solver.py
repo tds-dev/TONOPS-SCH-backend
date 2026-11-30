@@ -15,14 +15,14 @@
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from threading import Event, Thread
+from time import perf_counter
 from typing import Any
 
 from ortools.sat.python import cp_model
 
 from app.core.timeutil import weekday_number
 from app.engine.common.result import SAssignment
-from app.engine.common.solver_utils import SolveResult, _Progress, priority_factor, watch_cancellation
+from app.engine.common.solver_utils import SolveResult, priority_factor, solve_model
 from app.engine.day.problem import DayProblem, DayTask
 
 # 日次バケット方式の既定評価重み（前倒し優先・後ろ倒しは出荷日−1稼働日まで許容）。
@@ -742,43 +742,27 @@ def solve_day_problem(
             for t in problem.tasks.values()
             if t.lock is not None
         ]
-        return SolveResult("OPTIMAL", 0.0, 0.0, 0.0, locked_out, ["計画期間内に稼働日がありません"])
-
-    ctx = build_day_model(problem)
-    solver = cp_model.CpSolver()
-    solver.parameters.num_workers = workers
-    if should_stop and should_stop():
-        return SolveResult("UNKNOWN", None, None, 0.0, [], ctx.notes)
-
-    finished = Event()
-    watcher = (
-        Thread(target=watch_cancellation, args=(solver.StopSearch, finished, should_stop), daemon=True)
-        if should_stop
-        else None
-    )
-    if watcher:
-        watcher.start()
-    try:
-        status = solver.Solve(ctx.model, _Progress(on_progress))
-    finally:
-        finished.set()
-        if watcher:
-            watcher.join()
-
-    name = solver.StatusName(status)
-    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return SolveResult(
-            name, None, None, solver.WallTime(), [], ctx.notes,
-            objective_weights=ctx.objective_weights, search_workers=workers,
+            "OPTIMAL", 0.0, 0.0, 0.0, locked_out, ["計画期間内に稼働日がありません"],
+            stop_reason="NO_WORKING_DAYS",
         )
 
-    out: list[SAssignment] = []
+    model_started = perf_counter()
+    ctx = build_day_model(problem)
+    model_seconds = perf_counter() - model_started
+    solver, result = solve_model(ctx.model, workers, on_progress, should_stop)
+    result.model_seconds = model_seconds
+    result.notes = ctx.notes
+    result.objective_weights = ctx.objective_weights
+    if result.status not in ("OPTIMAL", "FEASIBLE"):
+        return result
+
     for tv in ctx.task_vars.values():
         if not solver.BooleanValue(tv.scheduled):
             continue
         chosen_worker = next(wid for wid, wv in tv.worker_vars.items() if solver.BooleanValue(wv))
         chosen_resource = next((rid for rid, rv in tv.resource_vars.items() if solver.BooleanValue(rv)), None)
-        out.append(SAssignment(
+        result.assignments.append(SAssignment(
             task_id=tv.task.id,
             resource_id=chosen_resource,
             start=solver.Value(tv.start_day),
@@ -787,7 +771,4 @@ def solve_day_problem(
             locked=tv.task.lock is not None,
             worker_id=chosen_worker,
         ))
-    return SolveResult(
-        name, solver.ObjectiveValue(), solver.BestObjectiveBound(), solver.WallTime(), out, ctx.notes,
-        objective_weights=ctx.objective_weights, search_workers=workers,
-    )
+    return result

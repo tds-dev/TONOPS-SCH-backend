@@ -55,7 +55,7 @@ class PlanUpdateBody(ApiModel):
     calculation_setting_id: int | None = None
 
 
-# 計算対象の範囲と完了待機の指定。時間上限は設けない。
+# 計算対象と完了待機の指定。探索時間はサーバー共通設定で制御する。
 class SolveBody(ApiModel):
     scope: str = "FULL"  # FULL または REPAIR
     wait: bool = False  # 同期計算を指定した場合はリクエスト内で実行する。通常はワーカーが実行する

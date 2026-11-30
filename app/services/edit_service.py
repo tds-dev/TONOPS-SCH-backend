@@ -10,7 +10,8 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.timeutil import to_jst_naive
+from app.core.timeutil import JST, to_jst_naive
+from app.engine.calculation_log import CalculationInputs, SavedCalculation, write_calculation_log
 from app.engine.common.result import SAssignment, Violation
 from app.engine.day.edit import DayChange, apply_day_changes, new_day_violations
 from app.engine.day.evaluate import compute_day_kpis
@@ -21,7 +22,7 @@ from app.engine.minute.evaluate import compute_kpis
 from app.engine.minute.problem import Problem
 from app.engine.minute.snapshot import build_problem
 from app.engine.solve import is_day_mode, write_day_evaluation, write_evaluation
-from app.models.transactions import Plan, PlanAssignment
+from app.models.transactions import Plan, PlanAssignment, SolverRun
 from app.services.plan_lifecycle import NON_BLOCKING_HARD
 
 
@@ -51,8 +52,10 @@ class EditResult:
 
 
 # 手動編集の検証に使う計算条件と現在の割付を読み込む。
-def _load(db: Session, plan: Plan) -> tuple[Problem, dict[int, PlanAssignment], list[SAssignment]]:
-    problem = build_problem(db, plan)
+def _load(
+    db: Session, plan: Plan, calculation_inputs: CalculationInputs | None
+) -> tuple[Problem, dict[int, PlanAssignment], list[SAssignment]]:
+    problem = build_problem(db, plan, calculation_inputs=calculation_inputs)
     rows = {a.TaskID: a for a in db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID))}
     current = [
         SAssignment(a.TaskID, a.ResourceID, problem.to_min(a.StartAt), problem.to_min(a.EndAt),
@@ -93,8 +96,10 @@ def _to_changes(problem: Problem, rows: dict[int, PlanAssignment],
 
 
 # 日次モードの手動編集用に、DayProblem と現在の割付一覧を読み込む。
-def _load_day(db: Session, plan: Plan) -> tuple[DayProblem, dict[int, PlanAssignment], list[SAssignment]]:
-    problem = build_day_problem(db, plan)
+def _load_day(
+    db: Session, plan: Plan, calculation_inputs: CalculationInputs | None
+) -> tuple[DayProblem, dict[int, PlanAssignment], list[SAssignment]]:
+    problem = build_day_problem(db, plan, calculation_inputs=calculation_inputs)
     rows = {a.TaskID: a for a in db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID))}
     current: list[SAssignment] = []
     for a in rows.values():
@@ -145,11 +150,15 @@ def _to_day_changes(
     return out, errors
 
 
-def evaluate_edit(db: Session, plan: Plan, requests: list[ChangeRequest], lock_moved: bool = True):
+def evaluate_edit(
+    db: Session, plan: Plan, requests: list[ChangeRequest], lock_moved: bool = True,
+    *, calculation_inputs: CalculationInputs | None = None,
+):
+    """手動変更を検証し、保存時は同じ入力をレビュー用に記録する。"""
     if plan.Status != "DRAFT":
         raise HTTPException(status.HTTP_409_CONFLICT, f"下書きの計画のみ編集できます（現在: {plan.Status}）")
     if is_day_mode(db, plan):
-        problem, rows, current = _load_day(db, plan)
+        problem, rows, current = _load_day(db, plan, calculation_inputs)
         changes, conv_errors = _to_day_changes(problem, rows, requests)
         after, changed, apply_errors = apply_day_changes(problem, current, changes, lock_moved=lock_moved)
         errors = conv_errors + apply_errors
@@ -165,7 +174,7 @@ def evaluate_edit(db: Session, plan: Plan, requests: list[ChangeRequest], lock_m
         )
         return result, problem, rows, current, after
 
-    problem, rows, current = _load(db, plan)
+    problem, rows, current = _load(db, plan, calculation_inputs)
     changes = _to_changes(problem, rows, requests)
     after, _, changed, errors = apply_changes(problem, current, changes, lock_moved=lock_moved)
     found = new_violations(problem, current, after) if not errors else []
@@ -184,7 +193,31 @@ def evaluate_edit(db: Session, plan: Plan, requests: list[ChangeRequest], lock_m
 
 def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
               lock_moved: bool = True, force: bool = False) -> EditResult:
-    result, problem, rows, current, after = evaluate_edit(db, plan, requests, lock_moved)
+    """手動割付を確定し、自動計算の打ち切り後は補完結果もレビュー用に残す。"""
+    # 計算履歴は、ログへ渡すために必要な値を読み、保存確定後も再取得せずに使う。
+    latest = db.execute(
+        select(
+            SolverRun.RunID, SolverRun.Status, SolverRun.Scope, SolverRun.StartAt, SolverRun.EndAt,
+            SolverRun.SolverStatus, SolverRun.ProgressJSON,
+        )
+        .where(SolverRun.PlanID == plan.PlanID)
+        .order_by(SolverRun.RunID.desc())
+        .limit(1)
+    ).first()
+    progress = (latest.ProgressJSON or {}) if latest is not None else {}
+    follow_up = (
+        latest is not None and latest.StartAt is not None and latest.EndAt is not None
+        and latest.Status in ("SUCCEEDED", "FAILED")
+        and (
+            progress.get("stopReason") in ("TIME_LIMIT", "GAP_LIMIT")
+            or latest.SolverStatus == "UNKNOWN"
+            or progress.get("resultSaved") is False
+        )
+    )
+    calculation_inputs = CalculationInputs() if follow_up else None
+    result, problem, rows, current, after = evaluate_edit(
+        db, plan, requests, lock_moved, calculation_inputs=calculation_inputs
+    )
     if result.errors:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": "変更を適用できません", "errors": result.errors})
     if result.hard and not force:
@@ -224,22 +257,42 @@ def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
     for task_id, a in new.items():
         if task_id not in rows:  # 未割付タスクを配置した
             if day_mode:
-                db.add(PlanAssignment(
+                row = PlanAssignment(
                     PlanID=plan.PlanID, TaskID=task_id, ResourceID=a.resource_id, WorkerID=a.worker_id,
                     StartAt=problem.day_to_start_dt(a.start), EndAt=problem.day_to_end_dt(a.end),
                     SetupMinutes=0, IsLocked=a.locked, Source="MANUAL", CreatedBy=user,
-                ))
+                )
             else:
-                db.add(PlanAssignment(
+                row = PlanAssignment(
                     PlanID=plan.PlanID, TaskID=task_id, ResourceID=a.resource_id,
                     StartAt=problem.to_dt(a.start), EndAt=problem.to_dt(a.end), SetupMinutes=a.setup,
                     IsLocked=a.locked, Source="MANUAL", CreatedBy=user,
-                ))
+                )
+            db.add(row)
+            rows[task_id] = row
     db.flush()
     if day_mode:
-        write_day_evaluation(db, plan, problem, after, user)
+        kpis, violations = write_day_evaluation(db, plan, problem, after, user)
     else:
-        write_evaluation(db, plan, problem, after, user)
+        kpis, violations = write_evaluation(db, plan, problem, after, user)
+    saved = None
+    if calculation_inputs is not None and result.changed_task_ids:
+        # 今回変更した分に加え、以前の手動割付や自動割付を含む計画全体を記録する。
+        final_inputs = CalculationInputs()
+        final_inputs.record_rows(rows[task_id] for task_id in new)
+        assignments = list(final_inputs.rows.get(PlanAssignment.__tablename__, {}).values())
+        saved = SavedCalculation(assignments, kpis, violations)
     plan.UpdatedBy = user
     db.commit()
+    if saved is not None and latest is not None:
+        write_calculation_log(
+            latest.RunID, latest.Status, latest.StartAt, latest.EndAt, latest.Scope,
+            calculation_inputs, problem, None, saved, progress, sorted(problem.tasks.keys() - new.keys()),
+            manual_edit={
+                "saved_at": datetime.now(JST),
+                "changed_task_ids": result.changed_task_ids,
+                "manual_assignment_count": sum(row["Source"] == "MANUAL" for row in saved.assignments),
+                "forced": force,
+            },
+        )
     return result

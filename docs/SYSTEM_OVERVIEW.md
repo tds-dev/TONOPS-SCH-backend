@@ -227,12 +227,11 @@ flowchart TD
 ### 4.5 計算の実行と結果（`engine/solve.py`、`app/worker.py`）
 
 1. ワーカーが `QUEUED` の依頼を `RUNNING` にして取得
-2. `build_problem` → `solve_problem`（時間上限なし。最適性の判定またはキャンセルまで探索）
-3. 解が見つかるたびに `ProgressJSON`（解の数・目的値・下限・経過秒）を更新 → 画面の進捗バー
+2. 時間単位に応じて計算入力を読み込み、日単位または分単位の探索を実行する。上限の既定値は60秒、評価値の許容差は5%。入力取得・モデル組立・保存は探索時間に含めない。
+3. 解が見つかったときは `ProgressJSON` の解の数・目的値・下限・経過秒を更新し、計画ボードに表示する。
 4. キャンセル（`POST /solver-runs/{id}/cancel`）は数秒ごとに確認し、それまでの最良解で終了
-5. 結果: `OPTIMAL`（最適解）/ `FEASIBLE`（実行可能解）なら `SUCCEEDED`。
-   この計画の `T_PlanAssignments` を置き換え（ロックは維持）、`T_PlanKpis` と `T_PlanViolations` を再計算。
-   解なしは `FAILED`（`ErrorMessage` に理由）
+5. `OPTIMAL`（最適または許容差内）と `FEASIBLE`（実行可能解）は、その時点の最良解で割付と評価結果を更新する。解が得られない場合や割付0件の解の場合、既存割付を保持する。
+6. `ProgressJSON` と結果ログに、時間上限・許容差・件数・段階別所要時間を記録する。時間内に解が得られなかった場合も計算結果ログを出力し、その後の手動保存では計画全体の補完結果を記録する。
 
 ### 4.6 検証と手動編集（`engine/evaluate.py`、`engine/edit.py`）
 

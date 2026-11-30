@@ -15,13 +15,13 @@
 """
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from threading import Event, Thread
+from time import perf_counter
 from typing import Any
 
 from ortools.sat.python import cp_model
 
 from app.engine.common.result import SAssignment
-from app.engine.common.solver_utils import SolveResult, _Progress, priority_factor, watch_cancellation
+from app.engine.common.solver_utils import SolveResult, priority_factor, solve_model
 from app.engine.minute.problem import PTask, Problem
 from app.engine.minute.weekdays import apply_weekday_restrictions
 from app.services.worktime import gaps, subtract
@@ -244,7 +244,7 @@ def build_model(problem: Problem) -> BuildContext:
     return ctx
 
 
-# 時間上限を設定せず求解する。中止時は、その時点までの最良解を返す。
+# 共通の探索上限と許容差を使い、終了時点の最良解を返す。
 def solve_problem(
     problem: Problem,
     workers: int = 8,
@@ -252,44 +252,26 @@ def solve_problem(
     should_stop: Callable[[], bool] | None = None,
 ) -> SolveResult:
     # 設備・工程順・評価条件を計算モデルへ変換する。
+    model_started = perf_counter()
     ctx = build_model(problem)
-    # 設定が省略された項目も、モデルで使った値をレビュー用に記録する。
-    objective_weights = {key: ctx.weight(key) for key in DEFAULT_WEIGHTS}
-    # 計算器。時間上限を設定せず、最適性の判定または中止まで探索する。
-    solver = cp_model.CpSolver()
-    solver.parameters.num_workers = workers
-    # 中止済みの依頼を計算開始前に受け取った場合は探索しない。
-    if should_stop and should_stop():
-        return SolveResult("UNKNOWN", None, None, 0.0, [], ctx.notes)
-    # 計算完了を監視側へ伝える合図と、解の更新に依存しない中止監視。
-    finished = Event()
-    watcher = Thread(target=watch_cancellation, args=(solver.StopSearch, finished, should_stop), daemon=True) if should_stop else None
-    if watcher:
-        watcher.start()
-    try:
-        # 通常の進捗通知を維持し、中止要求は監視側からStopSearchで反映する。
-        status = solver.Solve(ctx.model, _Progress(on_progress))
-    finally:
-        finished.set()
-        if watcher:
-            watcher.join()
-    name = solver.StatusName(status)
-    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return SolveResult(
-            name, None, None, solver.WallTime(), [], ctx.notes,
-            objective_weights=objective_weights, search_workers=workers, max_changeover_candidates=MAX_CIRCUIT_NODES,
-        )
+    model_seconds = perf_counter() - model_started
+    solver, result = solve_model(ctx.model, workers, on_progress, should_stop)
+    result.model_seconds = model_seconds
+    result.notes = ctx.notes
+    result.objective_weights = {key: ctx.weight(key) for key in DEFAULT_WEIGHTS}
+    result.max_changeover_candidates = MAX_CIRCUIT_NODES
+    if result.status not in ("OPTIMAL", "FEASIBLE"):
+        return result
 
     setup_into: dict[int, int] = {}
     for lit, _, to_task, _, need in ctx.setup_arcs:
         if solver.BooleanValue(lit):
             setup_into[to_task] = need
-    out: list[SAssignment] = []
     for tv in ctx.task_vars.values():
         if not solver.BooleanValue(tv.scheduled):
             continue
         chosen = next(ov for ov in tv.options if solver.BooleanValue(ov.presence))
-        out.append(SAssignment(
+        result.assignments.append(SAssignment(
             task_id=tv.task.id,
             resource_id=chosen.resource_id,
             start=solver.Value(tv.start),
@@ -297,7 +279,4 @@ def solve_problem(
             setup=setup_into.get(tv.task.id, 0),
             locked=tv.task.lock is not None,
         ))
-    return SolveResult(
-        name, solver.ObjectiveValue(), solver.BestObjectiveBound(), solver.WallTime(), out, ctx.notes,
-        objective_weights=objective_weights, search_workers=workers, max_changeover_candidates=MAX_CIRCUIT_NODES,
-    )
+    return result
