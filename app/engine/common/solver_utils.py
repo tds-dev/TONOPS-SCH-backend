@@ -1,7 +1,7 @@
 """分単位・日単位の CP-SAT ソルバーで共用する結果・進捗・中止監視・優先度計算。"""
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Event
 
 from ortools.sat.python import cp_model
@@ -19,6 +19,10 @@ class SolveResult:
     wall_time: float
     assignments: list[SAssignment]
     notes: list[str]
+    # 実行時に確定した基礎重みと探索設定を、レビュー用ログへ引き渡す。
+    objective_weights: dict[str, int] = field(default_factory=dict)
+    search_workers: int | None = None
+    max_changeover_candidates: int | None = None
 
 
 # オーダー優先度（1〜100、1が最優先）を納期遅れ重みの倍率（×10）へ変換する。
