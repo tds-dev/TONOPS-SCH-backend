@@ -12,10 +12,10 @@ python -m DataBase.setup_database
 --------------------------------------------------------------------------------------------------------------
 DataBase配下のDB・テーブル作成とデモデータ登録を行う初期設定用プログラム。
 製品・工程・実行候補をM_Product・M_ProductProcesses・M_ProductProcessResourcesへ登録する。
-日単位の設備候補はM_ProductProcessGroupResourcesへ製品×工程区分で保存する。
+日単位の設備候補はM_ProductProcessGroupResources、作業者スキルマップはM_WorkerProcessGroupSkillMapへ製品×工程区分で保存する。
 既存DBの設備候補移行にはquery/add_product_process_group_resources_sqlserver.sqlを使用する。
 準備時間・固定時間・数量当たり時間はM_ProductProcessesへ登録し、実行候補には保持しない。
-数量当たりの作業時間はProcessingMinutesとし、準備・固定時間はNULLを許可する。
+数量当たりの作業時間はProcessingMinutesとし、日単位計算で不要なため準備・固定・数量当たり時間はいずれもNULLを許可する。
 工程ルートの選択・版管理は行わず、工程はProductIDで製品に直接紐づける。
 製品は任意のProductCode（NVARCHAR(100)）を持つ。単位・製品と工程の属性は持たず、タスクにも属性を登録しない。
 オーダーは種別・計画の管理元・属性の列を持たない。

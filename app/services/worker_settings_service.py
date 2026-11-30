@@ -3,10 +3,21 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlalchemy import false, select
+from sqlalchemy import exists, false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import Calendar, Location, Product, ProductProcess, Worker, WorkerCalendar, WorkerCalendarException, WorkerSkillMap
+from app.models.masters import (
+    Calendar,
+    Location,
+    ProcessGroup,
+    Product,
+    ProductProcess,
+    Worker,
+    WorkerCalendar,
+    WorkerCalendarException,
+    WorkerProcessGroupSkillMap,
+    WorkerSkillMap,
+)
 from app.services.calendar_service import _validate_work_times
 from app.services.product_validation import _value
 from app.services.worker_service import _locked_worker, validate_max_daily_quantity
@@ -177,4 +188,77 @@ def filter_worker_skill_maps(statement: Any, _request: Request) -> Any:
         Product, Product.ProductID == ProductProcess.ProductID,
     ).join(Worker, Worker.WorkerID == WorkerSkillMap.WorkerID).where(
         Product.DeleteFlag == false(), Worker.DeleteFlag == false(), Product.LocationID == Worker.LocationID,
+    )
+
+
+# 日単位計画向けの製品×工程区分スキルマップを保存する。
+def save_worker_process_group_skill_map(
+    db: Session, original: WorkerProcessGroupSkillMap | None, values: dict[str, Any], _user: str
+) -> WorkerProcessGroupSkillMap:
+    worker_id = _value(original, values, "WorkerID")
+    worker = _worker(db, worker_id)
+    product_id = _value(original, values, "ProductID")
+    group_id = _value(original, values, "ProcessGroupID")
+    if original is not None:
+        db.refresh(original)
+        if (original.WorkerID, original.ProductID, original.ProcessGroupID) != (worker_id, product_id, group_id):
+            raise HTTPException(422, "登録済みスキルマップの作業者・製品・工程区分は変更できません。")
+    product = db.get(Product, product_id) if product_id is not None else None
+    group = db.get(ProcessGroup, group_id) if group_id is not None else None
+    if (product is None or product.DeleteFlag or product.LocationID != worker.LocationID
+            or group is None or group.DeleteFlag or group.LocationID != worker.LocationID):
+        raise HTTPException(422, "同じ拠点の有効な製品と工程区分を指定してください。")
+    # 製品に該当工程区分の工程が1件以上ある組合せのみ保存を許可する。
+    has_process = db.scalar(select(ProductProcess.ProductProcessID).where(
+        ProductProcess.ProductID == product_id, ProductProcess.ProcessGroupID == group_id,
+    ).limit(1))
+    if has_process is None:
+        raise HTTPException(422, "この製品の工程で使用している工程区分を指定してください。")
+    duplicate = db.scalar(select(WorkerProcessGroupSkillMap.WorkerProcessGroupSkillMapID).where(
+        WorkerProcessGroupSkillMap.WorkerID == worker_id,
+        WorkerProcessGroupSkillMap.ProductID == product_id,
+        WorkerProcessGroupSkillMap.ProcessGroupID == group_id,
+    ))
+    if duplicate is not None and (original is None or duplicate != original.WorkerProcessGroupSkillMapID):
+        raise HTTPException(409, "この製品・工程区分のスキルマップは登録済みです。一覧から編集してください。")
+    can_execute = _value(original, values, "CanExecute", False)
+    if not isinstance(can_execute, bool):
+        raise HTTPException(422, "担当可否を指定してください。")
+    _optional_text(original, values, "Remarks", "備考", 500)
+    if original is None:
+        row = WorkerProcessGroupSkillMap(**values)
+        db.add(row)
+        return row
+    for key, value in values.items():
+        setattr(original, key, value)
+    return original
+
+
+# 製品×工程区分のスキルマップ行は削除せず、担当可否の変更から担当を解除する。
+def prevent_worker_process_group_skill_map_deletion(
+    db: Session, original: WorkerProcessGroupSkillMap, _user: str
+) -> None:
+    _worker(db, original.WorkerID)
+    raise HTTPException(409, "スキルマップは削除せず、担当可能を無効にしてください。")
+
+
+# 一覧では有効な製品・工程区分かつ、該当工程区分の工程を持つ組合せだけを表示する。
+def filter_worker_process_group_skill_maps(statement: Any, _request: Request) -> Any:
+    used_in_product = exists().where(
+        ProductProcess.ProductID == WorkerProcessGroupSkillMap.ProductID,
+        ProductProcess.ProcessGroupID == WorkerProcessGroupSkillMap.ProcessGroupID,
+    )
+    return (
+        statement
+        .join(Product, Product.ProductID == WorkerProcessGroupSkillMap.ProductID)
+        .join(ProcessGroup, ProcessGroup.ProcessGroupID == WorkerProcessGroupSkillMap.ProcessGroupID)
+        .join(Worker, Worker.WorkerID == WorkerProcessGroupSkillMap.WorkerID)
+        .where(
+            Product.DeleteFlag == false(),
+            ProcessGroup.DeleteFlag == false(),
+            Worker.DeleteFlag == false(),
+            Product.LocationID == Worker.LocationID,
+            ProcessGroup.LocationID == Worker.LocationID,
+            used_in_product,
+        )
     )

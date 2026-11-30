@@ -24,6 +24,7 @@ from app.models.masters import (
     ProductProcess,
     Resource,
     ResourceGroup,
+    WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
 from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanViolation, Task
@@ -73,19 +74,33 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
     ).all()
     pg_map = {g.ProcessGroupID: g for g in pg_rows}
 
-    # ---- 作業者ごとの主担当工程区分をスキルマップから推定し、作業者ボードの並び順・区分見出しに使う
+    # ---- 作業者ごとの主担当工程区分をスキルマップ（製品×工程区分優先）から推定し、作業者ボードの並び順・区分見出しに使う
     worker_pg_counts: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-    skill_rows = db.execute(
-        select(WorkerSkillMap.WorkerID, ProductProcess.ProcessGroupID)
-        .join(ProductProcess, ProductProcess.ProductProcessID == WorkerSkillMap.ProductProcessID)
+    group_skill_rows = db.execute(
+        select(WorkerProcessGroupSkillMap.WorkerID, WorkerProcessGroupSkillMap.ProcessGroupID)
+        .join(Product, Product.ProductID == WorkerProcessGroupSkillMap.ProductID)
         .where(
-            WorkerSkillMap.WorkerID.in_(list(problem.workers.keys()) or [-1]),
-            WorkerSkillMap.CanExecute == True,  # noqa: E712
-            ProductProcess.ProcessGroupID.is_not(None),
+            WorkerProcessGroupSkillMap.WorkerID.in_(list(problem.workers.keys()) or [-1]),
+            WorkerProcessGroupSkillMap.CanExecute == True,  # noqa: E712
+            Product.DeleteFlag == false(),
         )
     ).all()
-    for wid, pg_id in skill_rows:
+    for wid, pg_id in group_skill_rows:
         worker_pg_counts[wid][pg_id] += 1
+    # 区分スキルマップ未登録の作業者だけ従来の工程単位スキルマップで補完する。
+    fallback_wids = [wid for wid in problem.workers if wid not in worker_pg_counts]
+    if fallback_wids:
+        skill_rows = db.execute(
+            select(WorkerSkillMap.WorkerID, ProductProcess.ProcessGroupID)
+            .join(ProductProcess, ProductProcess.ProductProcessID == WorkerSkillMap.ProductProcessID)
+            .where(
+                WorkerSkillMap.WorkerID.in_(fallback_wids),
+                WorkerSkillMap.CanExecute == True,  # noqa: E712
+                ProductProcess.ProcessGroupID.is_not(None),
+            )
+        ).all()
+        for wid, pg_id in skill_rows:
+            worker_pg_counts[wid][pg_id] += 1
 
     worker_primary_pg: dict[int, int | None] = {}
     for wid in problem.workers:

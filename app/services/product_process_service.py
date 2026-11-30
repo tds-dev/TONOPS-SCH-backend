@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.masters import Product, ProductProcess
 from app.models.transactions import Task
 from app.services.product_validation import validate_product_process_write
-from app.services.worker_process_service import add_worker_skill_maps
+from app.services.worker_process_service import add_worker_group_skill_maps, add_worker_skill_maps
 from app.services.product_switch_service import switch_rule_using_process
 
 
@@ -67,6 +67,9 @@ def save_product_process(db: Session, original: ProductProcess | None, values: d
         for key, value in values.items():
             setattr(original, key, value)
         original.UpdatedBy = user
+        # 工程区分が新たに指定・変更された場合は、製品×工程区分スキルマップを補完する。
+        if "ProcessGroupID" in values and original.ProcessGroupID is not None:
+            add_worker_group_skill_maps(db, original)
     return original
 
 

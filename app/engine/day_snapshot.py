@@ -28,6 +28,7 @@ from app.models.masters import (
     Worker,
     WorkerCalendar,
     WorkerCalendarException,
+    WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
 from app.models.transactions import Order, Plan, PlanAssignment, Task
@@ -271,10 +272,32 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
     if missing_errors:
         raise HTTPException(422, " ".join(missing_errors))
 
-    # ---- スキルマップ（製品工程ごとの実行可能作業者）
+    # ---- スキルマップ（工程区分ありは製品×工程区分単位、区分未指定は従来の工程単位を参照）
     skill_workers: dict[int, list[int]] = {}
     if processes and worker_ids:
-        for batch in chunks(processes):
+        group_skill_workers: dict[tuple[int, int], list[int]] = {}
+        skill_product_ids = {pp.ProductID for pp in processes.values() if pp.ProcessGroupID is not None}
+        for batch in chunks(skill_product_ids):
+            for gsm in db.scalars(
+                select(WorkerProcessGroupSkillMap).where(
+                    WorkerProcessGroupSkillMap.ProductID.in_(batch),
+                    WorkerProcessGroupSkillMap.CanExecute == True,  # noqa: E712
+                )
+            ):
+                if gsm.WorkerID in workers:
+                    group_skill_workers.setdefault((gsm.ProductID, gsm.ProcessGroupID), []).append(gsm.WorkerID)
+        for key in group_skill_workers:
+            group_skill_workers[key].sort()
+
+        for pp in processes.values():
+            if pp.ProcessGroupID is not None:
+                skill_workers[pp.ProductProcessID] = list(
+                    group_skill_workers.get((pp.ProductID, pp.ProcessGroupID), [])
+                )
+
+        # 工程区分未指定の工程だけは従来の工程単位スキルマップから担当可能作業者を取得する。
+        ungrouped_skill_ppids = [pp.ProductProcessID for pp in processes.values() if pp.ProcessGroupID is None]
+        for batch in chunks(ungrouped_skill_ppids):
             for sm in db.scalars(
                 select(WorkerSkillMap).where(
                     WorkerSkillMap.ProductProcessID.in_(batch),
@@ -283,8 +306,9 @@ def build_day_problem(db: Session, plan: Plan, scope: str = "FULL") -> DayProble
             ):
                 if sm.WorkerID in workers:
                     skill_workers.setdefault(sm.ProductProcessID, []).append(sm.WorkerID)
-    for ppid in skill_workers:
-        skill_workers[ppid].sort()
+        for ppid in ungrouped_skill_ppids:
+            if ppid in skill_workers:
+                skill_workers[ppid].sort()
 
     # ---- 設備候補は製品×工程区分で共有し、未登録の区分は設備不要とする。
     group_resources: dict[tuple[int, int], list[int]] = {}

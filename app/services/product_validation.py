@@ -189,18 +189,18 @@ def validate_product_process_group_resource_write(db: Session, original: Any, va
 
 # 設備候補の有無に関係なく、工程共通の作業時間の範囲と精度を確認する。
 def validate_process_time(original: ProductProcess | None, values: dict[str, Any]) -> None:
-    # 準備・固定は未指定ならNULL、指定時は整数分。作業時間は小数4桁まで。
+    # 準備・固定・数量当たり作業時間は未指定ならNULL（日単位計算では不要）。指定時は範囲と桁数を確認する。
     setup = _value(original, values, "SetupMinutes")
     fixed = _value(original, values, "FixedMinutes")
-    processing = _value(original, values, "ProcessingMinutes", 0)
+    processing = _value(original, values, "ProcessingMinutes")
     if setup is not None:
         _integer(setup, "準備時間")
     if fixed is not None:
         _integer(fixed, "固定時間")
-    # 浮動小数の丸め誤差を避けてDBのNUMERIC(12,4)の範囲と桁数を確認する。
-    decimal_processing = Decimal(str(processing)) if processing is not None else None
-    if (decimal_processing is None or not decimal_processing.is_finite()
-            or decimal_processing < 0 or decimal_processing > Decimal("99999999.9999")
-            or decimal_processing != decimal_processing.quantize(Decimal("0.0001"))):
-        raise HTTPException(422, "作業時間は0以上99999999.9999以下、小数点以下4桁以内で入力してください。")
-    # 日単位計算では標準時間未確定（0分）の工程を扱うため、保存時の0超必須チェックは行わない。
+    if processing is not None:
+        # 浮動小数の丸め誤差を避けてDBのNUMERIC(12,4)の範囲と桁数を確認する。
+        decimal_processing = Decimal(str(processing))
+        if (not decimal_processing.is_finite()
+                or decimal_processing < 0 or decimal_processing > Decimal("99999999.9999")
+                or decimal_processing != decimal_processing.quantize(Decimal("0.0001"))):
+            raise HTTPException(422, "作業時間は0以上99999999.9999以下、小数点以下4桁以内で入力してください。")

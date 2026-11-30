@@ -15,6 +15,7 @@ from app.models.masters import (  # noqa: F401
     Location,
     Worker,
     WorkerSkillMap,
+    WorkerProcessGroupSkillMap,
     WorkerCalendar,
     WorkerCalendarException,
 )

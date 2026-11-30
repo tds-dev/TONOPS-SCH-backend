@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import Product, ProductProcess, Worker, WorkerSkillMap
+from app.models.masters import Product, ProductProcess, Worker, WorkerProcessGroupSkillMap, WorkerSkillMap
 
 
 # 双方向の追加処理で、重複確認・担当不可の初期値・一括保存を共用する。
@@ -24,6 +24,54 @@ def _add_missing_skill_maps(db: Session, worker_ids: list[int], process_ids: lis
     return added
 
 
+# 日単位計画向けの製品×工程区分スキルマップで、未登録の組合せだけを担当不可で追加する。
+def _add_missing_group_skill_maps(
+    db: Session, worker_ids: list[int], product_groups: list[tuple[int, int]]
+) -> list[WorkerProcessGroupSkillMap]:
+    if not worker_ids or not product_groups:
+        return []
+    unique_pairs = sorted(set(product_groups))
+    product_ids = sorted({pid for pid, _ in unique_pairs})
+    group_ids = sorted({gid for _, gid in unique_pairs})
+    existing = set(db.execute(
+        select(
+            WorkerProcessGroupSkillMap.WorkerID,
+            WorkerProcessGroupSkillMap.ProductID,
+            WorkerProcessGroupSkillMap.ProcessGroupID,
+        ).where(
+            WorkerProcessGroupSkillMap.WorkerID.in_(worker_ids),
+            WorkerProcessGroupSkillMap.ProductID.in_(product_ids),
+            WorkerProcessGroupSkillMap.ProcessGroupID.in_(group_ids),
+        )
+    ))
+    added = [
+        WorkerProcessGroupSkillMap(
+            WorkerID=worker_id, ProductID=product_id, ProcessGroupID=group_id, CanExecute=False,
+        )
+        for worker_id in worker_ids
+        for product_id, group_id in unique_pairs
+        if (worker_id, product_id, group_id) not in existing
+    ]
+    db.add_all(added)
+    db.flush()
+    return added
+
+
+# 工程に工程区分がある場合、同じ拠点の作業者との製品×工程区分スキルマップを補完する。
+def add_worker_group_skill_maps(db: Session, process: ProductProcess) -> list[WorkerProcessGroupSkillMap]:
+    if process.ProcessGroupID is None:
+        return []
+    db.flush()
+    product = db.get(Product, process.ProductID)
+    if product is None or product.DeleteFlag:
+        return []
+    worker_ids = list(db.scalars(
+        select(Worker.WorkerID).where(Worker.LocationID == product.LocationID, Worker.DeleteFlag == false())
+        .order_by(Worker.WorkerID)
+    ))
+    return _add_missing_group_skill_maps(db, worker_ids, [(process.ProductID, process.ProcessGroupID)])
+
+
 # 工程の追加時に、同じ拠点の作業者との不足する担当関係を作る。
 def add_worker_skill_maps(db: Session, process: ProductProcess) -> list[WorkerSkillMap]:
     # 自動採番された工程IDを、リンクの参照先として確定する。
@@ -37,10 +85,13 @@ def add_worker_skill_maps(db: Session, process: ProductProcess) -> list[WorkerSk
         select(Worker.WorkerID).where(Worker.LocationID == product.LocationID, Worker.DeleteFlag == false())
         .order_by(Worker.WorkerID)
     ))
+    # 日単位用の製品×工程区分スキルマップも同時に補完する。
+    if process.ProcessGroupID is not None:
+        _add_missing_group_skill_maps(db, worker_ids, [(process.ProductID, process.ProcessGroupID)])
     return _add_missing_skill_maps(db, worker_ids, [process.ProductProcessID])
 
 
-# 作業者の追加時に、同じ拠点の全製品工程との担当関係を担当不可で作る。
+# 作業者の追加時に、同じ拠点の全製品工程および製品×工程区分との担当関係を担当不可で作る。
 def add_process_skill_maps(db: Session, worker: Worker) -> list[WorkerSkillMap]:
     # 新規作業者の自動採番IDを担当関係から参照できるようにする。
     db.flush()
@@ -48,8 +99,13 @@ def add_process_skill_maps(db: Session, worker: Worker) -> list[WorkerSkillMap]:
     if worker.DeleteFlag:
         return []
     # 削除されていない同じ拠点の製品に属する工程だけを対象とする。
-    process_ids = list(db.scalars(select(ProductProcess.ProductProcessID).join(
+    rows = list(db.execute(select(
+        ProductProcess.ProductProcessID, ProductProcess.ProductID, ProductProcess.ProcessGroupID,
+    ).join(
         Product, Product.ProductID == ProductProcess.ProductID,
     ).where(Product.LocationID == worker.LocationID, Product.DeleteFlag == false())
       .order_by(ProductProcess.ProductProcessID)))
+    process_ids = [row[0] for row in rows]
+    product_groups = [(row[1], row[2]) for row in rows if row[2] is not None]
+    _add_missing_group_skill_maps(db, [worker.WorkerID], product_groups)
     return _add_missing_skill_maps(db, [worker.WorkerID], process_ids)

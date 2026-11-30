@@ -79,10 +79,10 @@ class TaskConditions:
 
 
 # 準備＋固定＋数量×単位当たり時間を、整数分へ切り上げて求める。
-def option_duration(setup: int | None, fixed: int | None, processing_minutes: float, quantity: float) -> int:
+def option_duration(setup: int | None, fixed: int | None, processing_minutes: float | None, quantity: float) -> int:
     # 小数の計算誤差で、ちょうどの分数が余分に切り上がることを防ぐ。
     run = round(float(quantity or 0) * float(processing_minutes or 0), 6)
-    # 準備・固定のNULLは保存値を変えず、所要時間の計算時だけ0分にする。
+    # 準備・固定・数量当たり作業時間のNULLは保存値を変えず、所要時間の計算時だけ0分にする。
     return int((setup or 0) + (fixed or 0) + math.ceil(run))
 
 

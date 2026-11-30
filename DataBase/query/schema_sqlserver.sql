@@ -1,3 +1,4 @@
+-- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可へ変更。
 -- 2026-11-26: M_Resources.CapacityをNULL許可とし、M_Resources.DailyCapacityQuantityとM_ProductProcesses.MaxHolidaysAfterを反映。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名。T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除。
 -- 2026-11-24: 日単位計算モード（フェーズ1）対応。M_ProcessGroupsを追加し、製品・工程・作業者の日次列とT_PlanAssignmentsのResourceID/WorkerIDのNULL許可を反映。
 -- 2026-11-20: T_Orders.WorkerIDを廃止し、監査列のないT_OrderWorkersで複数の担当者を保持する。
@@ -197,10 +198,10 @@ CREATE TABLE [M_ProductProcesses] (
 	[SequenceNumber] INTEGER NOT NULL, 
 	[ProcessName] NVARCHAR(100) NOT NULL, 
 	[ProcessGroupID] INTEGER NULL, 
-	-- 作業時間は工程共通。設備候補には複製しない。
+	-- 作業時間は工程共通。日単位計算では不要のためNULLを許可し、設備候補には複製しない。
 	[SetupMinutes] INTEGER NULL, 
 	[FixedMinutes] INTEGER NULL, 
-	[ProcessingMinutes] NUMERIC(12, 4) NOT NULL, 
+	[ProcessingMinutes] NUMERIC(12, 4) NULL, 
 	[MinLagAfterMin] INTEGER NOT NULL, 
 	[MaxLagAfterMin] INTEGER NULL, 
 	-- 日単位計算の「出荷日何日前を作業日目安とするか」、所要稼働日数、次工程までの稼働日間隔、終了直後の最大許容連休日数。
@@ -391,6 +392,22 @@ CREATE TABLE [M_WorkerSkillMap] (
 	CONSTRAINT [CK_M_WorkerSkillMap_MaxDailyProcessQuantity] CHECK (MaxDailyProcessQuantity IS NULL OR MaxDailyProcessQuantity > 0), 
 	CONSTRAINT [FK_M_WorkerSkillMap_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID]), 
 	CONSTRAINT [FK_M_WorkerSkillMap_ProductProcessID_M_ProductProcesses] FOREIGN KEY([ProductProcessID]) REFERENCES [M_ProductProcesses] ([ProductProcessID]) ON DELETE CASCADE
+);
+GO
+
+-- 日単位計画の作業者スキルマップ。作業者×製品×工程区分の担当可否を保持する。
+CREATE TABLE [M_WorkerProcessGroupSkillMap] (
+	[WorkerProcessGroupSkillMapID] INTEGER NOT NULL IDENTITY, 
+	[WorkerID] INTEGER NOT NULL, 
+	[ProductID] INTEGER NOT NULL, 
+	[ProcessGroupID] INTEGER NOT NULL, 
+	[CanExecute] BIT NOT NULL, 
+	[Remarks] NVARCHAR(500) NULL, 
+	CONSTRAINT [PK_M_WorkerProcessGroupSkillMap] PRIMARY KEY ([WorkerProcessGroupSkillMapID]), 
+	CONSTRAINT [UQ_M_WorkerProcessGroupSkillMap_WorkerID_ProductID_ProcessGroupID] UNIQUE ([WorkerID], [ProductID], [ProcessGroupID]), 
+	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID]), 
+	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_ProductID_M_Product] FOREIGN KEY([ProductID]) REFERENCES [M_Product] ([ProductID]) ON DELETE CASCADE, 
+	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])
 );
 GO
 

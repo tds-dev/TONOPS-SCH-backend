@@ -235,10 +235,10 @@ class ProductProcess(AuditMixin, Base):
     ProcessName = Column(String(100), nullable=False)
     # 日単位計算で同一作業者・日上限集計の単位に使う工程区分。未指定は単独区分扱い。
     ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=True)
-    # 準備・固定の未設定はNULL。数量当たりの作業時間とともに工程で共用する。
+    # 準備・固定・数量当たりの作業時間は未設定（日単位計算など）でNULLを許可する。
     SetupMinutes = Column(Integer, nullable=True)
     FixedMinutes = Column(Integer, nullable=True)
-    ProcessingMinutes = Column(Numeric(12, 4), nullable=False, default=0)
+    ProcessingMinutes = Column(Numeric(12, 4), nullable=True)
     # この工程が終わってから次工程を開始するまでの待ち時間。最大の未指定は上限なし。
     MinLagAfterMin = Column(Integer, nullable=False, default=0)
     MaxLagAfterMin = Column(Integer, nullable=True)
@@ -340,6 +340,25 @@ class WorkerSkillMap(Base):
     # 新しい担当関係は不可から開始する。工程別日上限のNULLは追加制限なし。
     CanExecute = Column(Boolean, nullable=False, default=False)
     MaxDailyProcessQuantity = Column(Numeric(18, 3), nullable=True)
+    # 担当不可の理由などを記録する補足。
+    Remarks = Column(String(500), nullable=True)
+
+
+# 日単位計画では、作業者の担当可否を製品×工程区分の単位で管理する。
+class WorkerProcessGroupSkillMap(Base):
+    """作業者と製品×工程区分の担当可否。日単位計算のスキルマップを保持する。"""
+
+    __tablename__ = "M_WorkerProcessGroupSkillMap"
+    __table_args__ = (
+        UniqueConstraint("WorkerID", "ProductID", "ProcessGroupID"),
+    )
+    # 担当関係の識別番号と、作業者・製品・工程区分への参照。
+    WorkerProcessGroupSkillMapID = Column(Integer, primary_key=True, autoincrement=True)
+    WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
+    ProductID = Column(Integer, ForeignKey("M_Product.ProductID", ondelete="CASCADE"), nullable=False)
+    ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=False)
+    # 新しい担当関係は不可から開始する。
+    CanExecute = Column(Boolean, nullable=False, default=False)
     # 担当不可の理由などを記録する補足。
     Remarks = Column(String(500), nullable=True)
 
