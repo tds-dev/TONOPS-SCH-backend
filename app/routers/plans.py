@@ -3,7 +3,7 @@
 ボード表示・手動編集・比較・実績登録は app/routers/board.py。
 """
 import time
-from datetime import datetime
+from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
@@ -35,6 +35,9 @@ class PlanCreateBody(ApiModel):
     location_id: int
     start_at: datetime  # オフセットなしは拠点の現地時刻、ありは日本時間へ変換
     end_at: datetime
+    # 日単位計画で参照する出荷基準日。片方でも未指定なら絞り込まない。
+    order_reference_start_date: date | None = None
+    order_reference_end_date: date | None = None
     # 画面で識別するための必須名。空欄・文字数・拠点内の重複はサービスで確認する。
     plan_name: str
     # 未指定時は拠点の既定の計算設定を選ぶ。

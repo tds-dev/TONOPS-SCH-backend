@@ -2,7 +2,7 @@
 from datetime import date, datetime, time, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import false, or_, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -214,6 +214,20 @@ def build_day_problem(
         Order.Status.notin_(["DONE", "CANCELLED"]),
         or_(Order.ReleaseAt.is_(None), Order.ReleaseAt < end),
     )
+    reference_start, reference_end = plan.OrderReferenceStartDate, plan.OrderReferenceEndDate
+    if calculation_inputs is not None:
+        calculation_inputs.details["order_reference_dates"] = {
+            "start_date": reference_start,
+            "end_date": reference_end,
+            "applied": reference_start is not None and reference_end is not None,
+        }
+    if reference_start is not None and reference_end is not None:
+        # 両端を指定したとき、出荷日を優先し、空欄なら納期で絞る。
+        shipping_at = func.coalesce(Order.ShippingDate, Order.DeadLine)
+        order_filter += (shipping_at >= datetime.combine(reference_start, time.min),)
+        # 翌日の開始より前として、終了日内のすべての時刻を含める。
+        if reference_end < date.max:
+            order_filter += (shipping_at < datetime.combine(reference_end + timedelta(days=1), time.min),)
     order_rows = db.scalars(select(Order).where(*order_filter)).all()
     product_ids = {o.ProductID for o in order_rows if o.ProductID is not None}
     products: dict[int, Product] = {}

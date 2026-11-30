@@ -1,5 +1,5 @@
 """計画の作成とソルバー実行のキュー登録。"""
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -40,6 +40,8 @@ def create_plan(
     base_plan_id: int | None = None,
     use_master_as_base: bool = True,
     remarks: str | None = None,
+    order_reference_start_date: date | None = None,
+    order_reference_end_date: date | None = None,
 ) -> Plan:
     # 対象の拠点が存在することを確認する。
     location = db.get(Location, location_id)
@@ -66,12 +68,21 @@ def create_plan(
     # 新規計画では画面の表示モードと異なる計算条件を使用しない。
     if setting.TimeUnit != location.LocationTimeUnit:
         raise HTTPException(422, "ロケーションの計算モードと同じ計算設定を指定してください。")
+    # 参照出荷日は日単位の作成時に設定し、両端を指定した場合に日付順を検証する。
+    if setting.TimeUnit != "DAY" and (order_reference_start_date is not None or order_reference_end_date is not None):
+        raise HTTPException(422, "参照出荷日範囲は日単位計画で指定してください。")
+    if (
+        order_reference_start_date is not None and order_reference_end_date is not None
+        and order_reference_start_date > order_reference_end_date
+    ):
+        raise HTTPException(422, "参照出荷日の終了日は開始日以降にしてください。")
     if base_plan_id is None and use_master_as_base:
         master = current_master(db, location_id, start_at)
         base_plan_id = master.PlanID if master else None
     plan = Plan(
         LocationID=location_id, PlanName=name, Status="DRAFT",
         StartAt=start_at, EndAt=end_at, CalculationSettingID=calculation_setting_id,
+        OrderReferenceStartDate=order_reference_start_date, OrderReferenceEndDate=order_reference_end_date,
         BasePlanID=base_plan_id, Remarks=remarks, CreatedBy=user,
     )
     db.add(plan)

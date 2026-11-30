@@ -163,6 +163,8 @@ Python版・SQL版とも、比較用の割付39件とKPI14件を登録します�
 SSMSで手動作成する場合は、`DataBase/query/create_database_sqlserver.sql` → `schema_sqlserver.sql` → `seed_demo_sqlserver.sql`の順に実行します。Pythonの初期設定と手動SQLのデータ登録は、どちらか一方を使ってください。
 
 既存DBに製品×工程区分の設備候補を追加する場合は、アプリ更新前に`DataBase/query/add_product_process_group_resources_sqlserver.sql`を手動適用します。同一区分の工程別候補が一致する場合のみ共有先へコピーし、異なる場合は対象を表示して変更を取り消します。元の候補は削除しません。
+
+既存DBで日単位計画の参照出荷日範囲を使う場合は、アプリ更新前に`DataBase/query/add_plan_order_reference_dates_sqlserver.sql`を手動適用します。既存の計画・割付を保持し、新しい日付列はNULLで追加されます。
 SQL Serverでは、`python -m DataBase.setup_database`がDB・テーブルの作成後に`DataBase/query/seed_demo_sqlserver.sql`を実行します。パン工場の仮データとセンシングのマスタをまとめて登録するため、SQLを別途実行する必要はありません。拠点が1件でも登録済みの場合は仮データ登録をスキップします。既存DBの不足データを補完する処理ではないため、全件登録には空のDBを使用してください。SQL内の`USE`は除外し、接続設定で指定したDBを使用します。
 DB構成を変更した場合は、既存DBを削除してから上記のPython初期設定または手動SQLで再作成してください。変更内容と確認手順は[タスク条件の組み立て](docs/TASK_CONDITIONS.md)を参照してください。
 SQLファイルや実行結果のファイル出力は行いません。既存の手動実行用SQLは`DataBase/query`フォルダにあります。
@@ -212,6 +214,8 @@ python -m app.worker
 3. ドラッグで調整 →「承認」→ **実績登録**（`/dispatch`）で2026-11-16～20の予定を確認する。開始・完了は状態のみを変更し、実際の日時・数量は保存しない。
 
 ### 4.2 Swagger UI から（画面なし）
+
+日単位計画の新規作成では、`orderReferenceStartDate` と `orderReferenceEndDate` を任意で指定できます。両端を指定した場合、出荷日（未指定時は納期）がその範囲にあるオーダーを参照します。片方でもNULLの場合は日付で絞り込みません。開始日と終了日は範囲に含み、計画コピーでは元の範囲を引き継ぎます。
 
 1. `POST /api/v1/plans`:
    `{"locationId": 1, "startAt": "2026-11-16T06:00:00+09:00", "endAt": "2026-11-21T06:00:00+09:00", "planName": "11月第3週_確認用計画"}`

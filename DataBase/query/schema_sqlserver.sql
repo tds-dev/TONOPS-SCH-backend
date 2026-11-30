@@ -305,6 +305,8 @@ CREATE TABLE [T_Plans] (
 	[Status] NVARCHAR(20) NOT NULL, 
 	[StartAt] DATETIME2(7) NOT NULL, 
 	[EndAt] DATETIME2(7) NOT NULL, 
+	[OrderReferenceStartDate] DATE NULL,
+	[OrderReferenceEndDate] DATE NULL,
 	[CalculationSettingID] INTEGER NOT NULL, 
 	[BasePlanID] INTEGER NULL, 
 	-- 直接コピーした元の計画。通常の新規作成ではNULL。
@@ -320,6 +322,7 @@ CREATE TABLE [T_Plans] (
 	CONSTRAINT [PK_T_Plans] PRIMARY KEY ([PlanID]), 
 	CONSTRAINT [UQ_T_Plans_LocationID_PlanName] UNIQUE ([LocationID], [PlanName]), 
 	CONSTRAINT [CK_T_Plans_Status] CHECK (Status IN ('DRAFT','MASTER','SUPERSEDED','DISCARDED','ARCHIVED')), 
+	CONSTRAINT [CK_T_Plans_OrderReferenceDates] CHECK ([OrderReferenceStartDate] IS NULL OR [OrderReferenceEndDate] IS NULL OR [OrderReferenceStartDate] <= [OrderReferenceEndDate]),
 	CONSTRAINT [FK_T_Plans_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID]), 
 	CONSTRAINT [FK_T_Plans_CalculationSettingID_M_CalculationSettings] FOREIGN KEY([CalculationSettingID]) REFERENCES [M_CalculationSettings] ([CalculationSettingID]), 
 	CONSTRAINT [FK_T_Plans_BasePlanID_T_Plans] FOREIGN KEY([BasePlanID]) REFERENCES [T_Plans] ([PlanID]),

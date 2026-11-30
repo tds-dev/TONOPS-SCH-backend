@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     Float,
     ForeignKey,
     Index,
@@ -123,6 +124,12 @@ class Plan(AuditMixin, Base):
         # 下書き・マスタ・破棄済みを含め、同じ拠点の計画名の重複を防ぐ。
         UniqueConstraint("LocationID", "PlanName"),
         CheckConstraint(in_check("Status", PLAN_STATUSES), name="Status"),
+        # 片側だけの指定も保存でき、両端がそろう場合だけ日付順を検証する。
+        CheckConstraint(
+            "OrderReferenceStartDate IS NULL OR OrderReferenceEndDate IS NULL "
+            "OR OrderReferenceStartDate <= OrderReferenceEndDate",
+            name="OrderReferenceDates",
+        ),
     )
     PlanID = Column(Integer, primary_key=True, autoincrement=True)
     # 拠点の識別番号。既存データのID値と所属関係は維持する。
@@ -132,6 +139,9 @@ class Plan(AuditMixin, Base):
     Status = Column(String(20), nullable=False, default="DRAFT")
     StartAt = Column(DateTime, nullable=False)
     EndAt = Column(DateTime, nullable=False)
+    # 日単位計画の作成時に指定するオーダーの出荷基準日。終了日も対象に含む。
+    OrderReferenceStartDate = Column(Date, nullable=True)
+    OrderReferenceEndDate = Column(Date, nullable=True)
     # 計画の計算条件を参照する識別番号。
     CalculationSettingID = Column(Integer, ForeignKey("M_CalculationSettings.CalculationSettingID"), nullable=False)
     BasePlanID = Column(Integer, ForeignKey("T_Plans.PlanID"), nullable=True)

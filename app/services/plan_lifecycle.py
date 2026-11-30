@@ -131,6 +131,8 @@ def copy_plan(db: Session, plan: Plan, user: str, name: str | None = None) -> Pl
         LocationID=plan.LocationID,
         PlanName=plan_name, Status="DRAFT",
         StartAt=plan.StartAt, EndAt=plan.EndAt, CalculationSettingID=plan.CalculationSettingID,
+        # コピー元と同じオーダーを参照できるよう、作成時の出荷日条件を引き継ぐ。
+        OrderReferenceStartDate=plan.OrderReferenceStartDate, OrderReferenceEndDate=plan.OrderReferenceEndDate,
         BasePlanID=plan.BasePlanID, Remarks=plan.Remarks, CreatedBy=user,
         # コピーを繰り返した場合も、今回直接コピーした計画のIDを保存する。
         CopiedFromPlanID=plan.PlanID,
