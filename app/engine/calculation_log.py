@@ -102,20 +102,27 @@ class _ModelRule:
     description: str
 
 
-def _constraint_guide(day_mode: bool) -> list[_ModelRule]:
+def _constraint_guide(day_mode: bool, lateness_hard: bool = False) -> list[_ModelRule]:
     """日単位・分単位それぞれの必須条件と評価条件を、項目ごとに記録する。"""
     unassigned = _ModelRule(
         "未割付の抑制", "SOFT", "solver_result.objective_weights.unscheduled",
-        "割付できないタスクは未割付にできる。未割付1件ごとに評価値へ加算する。",
+        "割付できないタスクは未割付にできる。未割付1件ごとに評価値へ加算する（納期HARD時はオーダー優先度倍率を適用）。",
     )
     if day_mode:
+        day_due_rule = (
+            _ModelRule("出荷日の遵守", "HARD", "solver_input.orders.*.shipping_day_idx / solver_input.lateness_hard",
+                       "未固定タスクは出荷基準日の1稼働日前までに完了する配置のみ許可する。")
+            if lateness_hard else
+            _ModelRule("出荷日の遅れ", "SOFT", "solver_input.orders.*.shipping_day_idx / solver_input.orders.*.priority",
+                       "出荷日の1稼働日前を超えた分を、オーダー優先度に応じて評価する。")
+        )
         return [
             _ModelRule("固定割付", "HARD", "solver_input.tasks.*.lock",
-                       "ロック済みや確定期間内の固定対象は、日程・作業者・設備を維持する。"),
+                       "ロック済みの固定対象は、日程・作業者・設備を維持する。"),
             _ModelRule("計画期間と所要日数", "HARD", "solver_input.working_days / solver_input.tasks.*.duration_days",
                        "新規割付は所要日数分の連続した稼働日番号を使い、計画期間に収める。"),
             _ModelRule("着手可能日", "HARD", "solver_input.tasks.*.release_day_idx",
-                       "未固定の作業は、着手可能日と確定期間を反映した最早稼働日から割り付ける。"),
+                       "未固定の作業は、着手可能日を反映した最早稼働日から割り付ける。"),
             _ModelRule("作業者候補", "HARD", "solver_input.tasks.*.eligible_worker_ids",
                        "スキルを満たす候補から1人選ぶ。オーダーの指定作業者と候補に重なりがあれば、その作業者に絞る。"),
             _ModelRule("出勤可能日", "HARD", "solver_input.workers.*.available_days",
@@ -143,23 +150,29 @@ def _constraint_guide(day_mode: bool) -> list[_ModelRule]:
             _ModelRule("工程間の最小・最大稼働日間隔", "HARD",
                        "solver_input.dependencies.*.min_lag_days / solver_input.dependencies.*.max_lag_days",
                        "先行工程の終了稼働日から後続工程の開始稼働日までの差を制限する。両方が固定済みの場合は結果の評価で確認する。"),
+            *([day_due_rule] if lateness_hard else []),
             unassigned,
-            _ModelRule("出荷日の遅れ", "SOFT", "solver_input.orders.*.shipping_day_idx / solver_input.orders.*.priority",
-                       "出荷日の1稼働日前を超えた分を、オーダー優先度に応じて評価する。"),
-            _ModelRule("タスク完了期限の超過", "SOFT", "solver_input.tasks.*.deadline_day_idx",
+            *([] if lateness_hard else [day_due_rule]),
+            _ModelRule("タスク完了期限の超過", "SOFT",
+                       "solver_input.tasks.*.deadline_day_idx / solver_result.objective_weights.task_deadline",
                        "未固定タスクの期限超過日数を評価する。この期限には検査成績書納期から決まる期限も含む。"),
             _ModelRule("標準作業日からの前倒し・後ろ倒し", "SOFT", "solver_input.tasks.*.standard_day_idx",
                        "前倒しと後ろ倒しを別の重みで評価する。標準作業日が計画期間より前なら最初の稼働日を基準にする。"),
-            _ModelRule("開始日の早期化", "SOFT", "solver_result.objective_weights.makespan",
-                       "標準作業日が未設定の未固定タスクは、開始日が遅いほど評価値を加算する。"),
             _ModelRule("優先作業者の選択", "SOFT", "solver_input.tasks.*.priority_worker_ids",
                        "工程区分の先頭工程で選択可能な優先作業者がいる場合、他の作業者の選択に評価値を加算する。"),
             _ModelRule("前回割付からの変更", "SOFT", "solver_input.tasks.*.hint / solver_result.objective_weights.stability",
                        "開始日の差に基礎重みの10倍、作業者変更に30倍、設備変更に20倍を適用する。"),
         ]
+    min_due_rule = (
+        _ModelRule("オーダーの納期遵守", "HARD", "solver_input.orders.*.due / solver_input.lateness_hard",
+                   "未固定タスクはオーダー納期までに完了する配置のみ許可する。")
+        if lateness_hard else
+        _ModelRule("オーダーの納期遅れ", "SOFT", "solver_input.orders.*.due / solver_input.orders.*.priority",
+                   "オーダー全体の納期超過分数を、オーダー優先度に応じて評価する。")
+    )
     return [
         _ModelRule("固定割付", "HARD", "solver_input.tasks.*.lock",
-                   "ロック済みや確定期間内の固定対象は、時刻・設備を維持する。"),
+                   "ロック済みの固定対象は、時刻・設備を維持する。"),
         _ModelRule("計画期間と着手可能時刻", "HARD", "solver_input.horizon / solver_input.tasks.*.release",
                    "新規割付は着手可能時刻以降に開始し、計画期間に収める。"),
         _ModelRule("設備候補と所要時間", "HARD", "solver_input.tasks.*.options",
@@ -178,15 +191,11 @@ def _constraint_guide(day_mode: bool) -> list[_ModelRule]:
                    "切替設定がある同時作業数1の設備で、候補数が上限以下なら禁止された順序を除外する。候補数が上限を超えた設備はsolver_result.notesに記録する。"),
         _ModelRule("必要段取り時間の確保", "HARD", "solver_input.changeovers",
                    "切替禁止と同じ適用条件で、次の作業までに必要な段取り時間を確保する。切替条件は前後の工程指定、前工程のみ、後工程のみ、双方任意の順に参照する。同一工程間は個別設定がなければ0分とする。"),
+        *([min_due_rule] if lateness_hard else []),
         unassigned,
-        _ModelRule("オーダーの納期遅れ", "SOFT", "solver_input.orders.*.due / solver_input.orders.*.priority",
-                   "オーダー全体の納期超過分数を、オーダー優先度に応じて評価する。"),
+        *([] if lateness_hard else [min_due_rule]),
         _ModelRule("タスク完了期限の超過", "SOFT", "solver_input.tasks.*.deadline",
                    "割付済みタスクの完了期限超過分数を評価する。"),
-        _ModelRule("段取り時間の短縮", "SOFT", "solver_result.objective_weights.setup",
-                   "順序依存の段取り時間の合計に重みを掛け、短い組み合わせを優先する。"),
-        _ModelRule("最終完了時刻の早期化", "SOFT", "solver_result.objective_weights.makespan",
-                   "割付された作業のうち、最も遅い完了時刻が早い計画を優先する。"),
         _ModelRule("前回割付からの変更", "SOFT", "solver_input.tasks.*.hint / solver_result.objective_weights.stability",
                    "未固定タスクの開始時刻の差を評価する。前回の設備が候補にあり、その設備を選ばない場合は60分の時刻差に相当する評価を加える。"),
     ]
@@ -257,7 +266,7 @@ def write_calculation_log(
                 "weights": "小さい評価値を選ぶ。solver_result.objective_weightsは目的関数の基礎重み。",
                 "model_rules": "HARDは指定の適用範囲で割付時に守る条件。SOFTは重みに応じて評価値に反映する条件。referenceの * は一覧やID別の各要素。",
                 "priority": "優先度pは1～100（1が最優先）。未設定なら50。オーダーの納期遅れの重みは lateness * (10 + (100 - p) * 10 // 25) // 10。//は整数除算。",
-                "locks": "計算入力のlockには確定期間による固定を含む。保存結果のIsLockedはDBのロックフラグ。",
+                "locks": "計算入力のlockは手動ロックによる固定対象。保存結果のIsLockedはDBのロックフラグ。",
                 "dependencies": "predは先行、succは後続のタスクID。FSは先行の終了から後続の開始。",
                 "source_rows": "計算準備で参照したDB行。実際に適用した条件はsolver_inputを参照。",
                 "unassigned": "unassigned_task_idsは探索結果の未割付。final_unassigned_task_idsは既存割付の保持や手動保存を反映した計画上の未割付。",
@@ -266,7 +275,7 @@ def write_calculation_log(
                 "manual_edit": "手動保存のログではrunは元の自動計算、solver_inputは手動保存時点の制約、saved_resultは手動保存後の計画全体を示す。",
                 "violation_severity": "saved_result.violationsのseverityは計算後の課題の重要度。未割付は計算時にSOFT、計算後の課題ではHARDとして扱う。",
             },
-            "model_rules": _constraint_guide(day_mode),
+            "model_rules": _constraint_guide(day_mode, problem.lateness_hard),
             "source_rows": {table: list(rows.values()) for table, rows in inputs.rows.items()},
             "input_details": inputs.details,
             "solver_input": problem,

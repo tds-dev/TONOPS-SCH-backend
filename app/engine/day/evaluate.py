@@ -258,7 +258,8 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 task_id=res_daily_tasks[(rid, d)][-1],
             ))
 
-    # オーダー単位の出荷日超過（SOFT：最終工程終了日 > 出荷日 − 1稼働日）
+    # オーダー単位の出荷日超過（計算設定に応じて HARD または SOFT：最終工程終了日 > 出荷日 − 1稼働日）
+    lateness_severity = "HARD" if problem.lateness_hard else "SOFT"
     order_finish: dict[int, int] = {}
     for a in assignments:
         task = tasks.get(a.task_id)
@@ -273,7 +274,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
             late_days = end_day - limit_day
             ship_str = order.shipping_date.strftime("%m/%d") if order.shipping_date else problem.fmt_day(order.shipping_day_idx)
             out.append(Violation(
-                "SOFT", "LATE_ORDER",
+                lateness_severity, "LATE_ORDER",
                 f"{order.no} が完了期限を{late_days}稼働日超過（出荷日 {ship_str}）",
                 penalty=float(late_days),
             ))

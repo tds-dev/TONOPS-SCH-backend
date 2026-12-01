@@ -105,11 +105,12 @@ def check_schedule(problem: Problem, assignments: list[SAssignment]) -> list[Vio
     # 自動計算と同じ工程の曜日設定で、手動変更後も検証する。
     out.extend(check_weekday_restrictions(problem, assignments))
 
-    # オーダー・タスクの納期遅れ（推奨扱い: 許容するがコストになる）
+    # オーダーの納期遅れ（計算設定に応じて HARD または SOFT）とタスク完了期限（SOFT）
+    lateness_severity = "HARD" if problem.lateness_hard else "SOFT"
     for order_id, end, due in order_finishes(problem, by_task):
         if due is not None and end > due:
             order = problem.orders[order_id]
-            out.append(Violation("SOFT", "LATE_ORDER", f"{order.no} が{fmt_duration(end - due)}遅れ（納期 {fmt(problem, due)}）", penalty=end - due))
+            out.append(Violation(lateness_severity, "LATE_ORDER", f"{order.no} が{fmt_duration(end - due)}遅れ（納期 {fmt(problem, due)}）", penalty=end - due))
     for t in tasks.values():
         a = by_task.get(t.id)
         if a and t.deadline is not None and a.end > t.deadline:

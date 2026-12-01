@@ -27,12 +27,19 @@ from app.engine.day.problem import DayProblem, DayTask
 
 # 日次バケット方式の既定評価重み（前倒し優先・後ろ倒しは出荷日−1稼働日まで許容）。
 DAY_DEFAULT_WEIGHTS = {
+    # 未割り付け
     "unscheduled": 10_000_000,
+    # オーダー納期遅れ（出荷日超過）
     "lateness": 1_000_000,
+    # 検査成績書納期・タスク完了期限超過
+    "task_deadline": 1_000_000,
+    # 標準作業日からの後ろ倒しの重み
     "late_shift": 300,
+    # 標準作業日からの前倒しの重み
     "early_shift": 100,
+    # 作業者の優先割り当ての重み
     "worker_priority": 50,
-    "makespan": 1,
+    # 前回計画からの変更を抑える重み
     "stability": 0,
 }
 
@@ -70,7 +77,7 @@ class _DayBuildContext:
             self.objective.append((expr, int(coefficient)))
 
     def weight(self, key: str) -> int:
-        # 分モード向けの未割付・納期遅れ重みが小さい場合でも、日次モードの階層が崩れない下限を保つ。
+        # 計算設定のカラムが未指定（None）の場合は既定の評価重みを使う。
         raw = self.problem.weights.get(key)
         if raw is None:
             return DAY_DEFAULT_WEIGHTS.get(key, 0)
@@ -85,6 +92,11 @@ def _slot_allowed(problem: DayProblem, task: DayTask, worker_id: int, start_day:
     end_day = start_day + task.duration_days - 1
     if start_day < task.release_day_idx or start_day < 0 or end_day >= problem.num_days:
         return False
+    # 納期制約がHARDの場合は、オーダーの出荷基準日−1稼働日を超える配置を禁止する。
+    if problem.lateness_hard:
+        order = problem.orders.get(task.order_id)
+        if order is not None and order.shipping_day_idx is not None and end_day > order.shipping_day_idx - 1:
+            return False
     allowed_wd = set(task.allowed_weekdays) if task.allowed_weekdays is not None else None
     for d in range(start_day, end_day + 1):
         if d not in worker.available_days:
@@ -620,42 +632,46 @@ def _add_objective(ctx: _DayBuildContext) -> None:
         max((t.lock.end_day for t in p.tasks.values() if t.lock is not None), default=0) + 10,
     )
 
-    # 既存の分単位計算設定の重みが入っていても、日次モードの優先順位を崩さないよう重みを設定する。
-    unsched_w = max(DAY_DEFAULT_WEIGHTS["unscheduled"], ctx.weight("unscheduled"))
-    late_w = max(DAY_DEFAULT_WEIGHTS["lateness"], ctx.weight("lateness"))
+    # 計算設定の重みをそのまま適用する（実験検証のため下限ガードは設けない）。
+    unsched_w = ctx.weight("unscheduled")
+    late_w = 0 if p.lateness_hard else ctx.weight("lateness")
+    task_deadline_w = ctx.weight("task_deadline")
     late_shift_w = ctx.weight("late_shift")
     early_shift_w = ctx.weight("early_shift")
-    # 計算設定JSONのcamelCase（workerPriority）でも重みを上書きできるようにする。
-    worker_priority_raw = p.weights.get("workerPriority")
-    worker_priority_w = int(worker_priority_raw) if worker_priority_raw is not None else ctx.weight("worker_priority")
-    mk_w = ctx.weight("makespan")
+    worker_priority_w = ctx.weight("worker_priority")
     stab_w = ctx.weight("stability")
     ctx.objective_weights = {
-        "unscheduled": unsched_w, "lateness": late_w, "late_shift": late_shift_w,
-        "early_shift": early_shift_w, "worker_priority": worker_priority_w,
-        "makespan": mk_w, "stability": stab_w,
+        "unscheduled": unsched_w, "lateness": late_w, "task_deadline": task_deadline_w,
+        "late_shift": late_shift_w, "early_shift": early_shift_w,
+        "worker_priority": worker_priority_w, "stability": stab_w,
     }
 
     by_order: dict[int, list[_DayTaskVars]] = defaultdict(list)
     for tv in ctx.task_vars.values():
         by_order[tv.task.order_id].append(tv)
-        ctx.add_penalty(1 - tv.scheduled, unsched_w)
+        order = p.orders.get(tv.task.order_id)
+        # 納期制約がHARDのときは、オーダー優先度倍率を未割付ペナルティへ適用して高優先度オーダーを守る。
+        if p.lateness_hard and order is not None:
+            ctx.add_penalty(1 - tv.scheduled, unsched_w * priority_factor(order.priority) // 10)
+        else:
+            ctx.add_penalty(1 - tv.scheduled, unsched_w)
 
-    # オーダー単位の出荷日超過（最終工程終了日 > 出荷日 − 1稼働日）
-    for order_id, tvs in by_order.items():
-        order = p.orders.get(order_id)
-        if order is None or order.shipping_day_idx is None:
-            continue
-        # 出荷日の1稼働日前までを許容上限（遅れ0）とする。
-        target_finish = order.shipping_day_idx - 1
-        min_end = min([0, target_finish] + [tv.task.lock.end_day for tv in tvs if tv.task.lock is not None])
-        order_end = m.NewIntVar(min_end, max_bound, f"doend_{order_id}")
-        for tv in tvs:
-            m.Add(order_end >= tv.end_day).OnlyEnforceIf(tv.scheduled)
-            m.Add(order_end >= num_days).OnlyEnforceIf(tv.scheduled.Not())
-        late_days = m.NewIntVar(0, max_bound + abs(target_finish) + 10, f"dlate_{order_id}")
-        m.Add(late_days >= order_end - target_finish)
-        ctx.add_penalty(late_days, late_w * priority_factor(order.priority) // 10)
+    # オーダー単位の出荷日超過（SOFT設定時のみ減点評価。HARD設定時は配置候補で禁止済み）
+    if not p.lateness_hard:
+        for order_id, tvs in by_order.items():
+            order = p.orders.get(order_id)
+            if order is None or order.shipping_day_idx is None:
+                continue
+            # 出荷日の1稼働日前までを許容上限（遅れ0）とする。
+            target_finish = order.shipping_day_idx - 1
+            min_end = min([0, target_finish] + [tv.task.lock.end_day for tv in tvs if tv.task.lock is not None])
+            order_end = m.NewIntVar(min_end, max_bound, f"doend_{order_id}")
+            for tv in tvs:
+                m.Add(order_end >= tv.end_day).OnlyEnforceIf(tv.scheduled)
+                m.Add(order_end >= num_days).OnlyEnforceIf(tv.scheduled.Not())
+            late_days = m.NewIntVar(0, max_bound + abs(target_finish) + 10, f"dlate_{order_id}")
+            m.Add(late_days >= order_end - target_finish)
+            ctx.add_penalty(late_days, late_w * priority_factor(order.priority) // 10)
 
     # タスク単位の標準作業日からのずれ（後ろ倒し > 前倒し とし、前倒し分散を優先する）
     for tv in ctx.task_vars.values():
@@ -665,7 +681,7 @@ def _add_objective(ctx: _DayBuildContext) -> None:
         if task.deadline_day_idx is not None:
             t_late = m.NewIntVar(0, max_bound + abs(task.deadline_day_idx) + 10, f"dtlate_{task.id}")
             m.Add(t_late >= tv.end_day - task.deadline_day_idx).OnlyEnforceIf(tv.scheduled)
-            ctx.add_penalty(t_late, late_w)
+            ctx.add_penalty(t_late, task_deadline_w)
 
         if task.standard_day_idx is not None:
             # 標準日が計画開始日より前の場合は計画初日（0）を目標日として扱う。
@@ -677,9 +693,6 @@ def _add_objective(ctx: _DayBuildContext) -> None:
             m.Add(late_s >= tv.start_day - std).OnlyEnforceIf(tv.scheduled)
             ctx.add_penalty(early, early_shift_w)
             ctx.add_penalty(late_s, late_shift_w)
-        elif mk_w:
-            # 「出荷日何日前を作業日目安とするか」が未設定のタスクは、不要に後ろへ寄らないよう開始日に微小ペナルティを付ける。
-            ctx.add_penalty(tv.start_day, mk_w)
 
         # 教育対象の優先作業者が候補にいる場合、工程区分ごとに1回だけ非優先作業者の選択へペナルティを課す。
         if worker_priority_w and task.is_group_head and task.priority_worker_ids:

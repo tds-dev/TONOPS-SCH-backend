@@ -9,8 +9,8 @@
   * 段取り替え: リソースごとに AddCircuit を使用。アーク i→j は
     end_i + setup(i,j) <= start_j を課す。禁止の組合せにはアークを張らない
   * ロック済みタスクは位置を固定
-  * 目的関数: 納期遅れ（オーダー優先度で重み付け）、未割付タスク、段取り時間合計、
-    最終完了時刻、前回計画からの変動（安定性）
+  * 目的関数: 納期遅れ（オーダー優先度で重み付け）、未割付タスク、
+    前回計画からの変動（安定性）
   * 製品工程の許可曜日外には、作業時間が重ならないようにする
 """
 from collections.abc import Callable
@@ -26,7 +26,7 @@ from app.engine.minute.problem import PTask, Problem
 from app.engine.minute.weekdays import apply_weekday_restrictions
 from app.services.worktime import gaps, subtract
 
-DEFAULT_WEIGHTS = {"lateness": 1000, "unscheduled": 100000, "setup": 10, "makespan": 1, "stability": 0}
+DEFAULT_WEIGHTS = {"lateness": 1000, "unscheduled": 100000, "stability": 0}
 MAX_CIRCUIT_NODES = 80  # これを超えるとそのリソースの順序依存段取りは無視する
 
 
@@ -156,9 +156,6 @@ def _add_changeovers(ctx: BuildContext) -> None:
         m.Add(sum(presences) == 0).OnlyEnforceIf(empty)
         m.Add(sum(presences) >= 1).OnlyEnforceIf(empty.Not())
         m.AddCircuit(arcs)
-    setup_w = ctx.weight("setup")
-    for lit, _, _, _, need in ctx.setup_arcs:
-        ctx.add_penalty(lit, setup_w * need)
 
 
 def _add_dependencies(ctx: BuildContext) -> None:
@@ -186,34 +183,35 @@ def _add_objective(ctx: BuildContext) -> None:
     by_order: dict[int, list[TaskVars]] = {}
     for tv in ctx.task_vars.values():
         by_order.setdefault(tv.task.order_id, []).append(tv)
-        ctx.add_penalty(1 - tv.scheduled, unsched_w)
+        order = p.orders.get(tv.task.order_id)
+        if p.lateness_hard and order is not None:
+            # 納期制約がHARDのときは、未固定タスクの終了時刻をオーダー納期以下へ制限する。
+            if tv.task.lock is None and order.due is not None:
+                m.Add(tv.end <= order.due).OnlyEnforceIf(tv.scheduled)
+            ctx.add_penalty(1 - tv.scheduled, unsched_w * priority_factor(order.priority) // 10)
+        else:
+            ctx.add_penalty(1 - tv.scheduled, unsched_w)
 
-    for order_id, tvs in by_order.items():
-        order = p.orders.get(order_id)
-        if order is None or order.due is None:
-            continue
-        order_end = m.NewIntVar(0, HM, f"jend{order_id}")
-        for tv in tvs:
-            m.Add(order_end >= tv.end).OnlyEnforceIf(tv.scheduled)
-            # 未割付のタスクは計画期間の終了時に完了したものとみなす。
-            # これにより、タスクを外す方が遅れて行うより安くなることはない。
-            m.Add(order_end >= H).OnlyEnforceIf(tv.scheduled.Not())
-        late = m.NewIntVar(0, HM + abs(order.due), f"late{order_id}")
-        m.Add(late >= order_end - order.due)
-        ctx.add_penalty(late, late_w * priority_factor(order.priority) // 10)
+    if not p.lateness_hard:
+        for order_id, tvs in by_order.items():
+            order = p.orders.get(order_id)
+            if order is None or order.due is None:
+                continue
+            order_end = m.NewIntVar(0, HM, f"jend{order_id}")
+            for tv in tvs:
+                m.Add(order_end >= tv.end).OnlyEnforceIf(tv.scheduled)
+                # 未割付のタスクは計画期間の終了時に完了したものとみなす。
+                # これにより、タスクを外す方が遅れて行うより安くなることはない。
+                m.Add(order_end >= H).OnlyEnforceIf(tv.scheduled.Not())
+            late = m.NewIntVar(0, HM + abs(order.due), f"late{order_id}")
+            m.Add(late >= order_end - order.due)
+            ctx.add_penalty(late, late_w * priority_factor(order.priority) // 10)
 
     for tv in ctx.task_vars.values():
         if tv.task.deadline is not None:
             tl = m.NewIntVar(0, HM + abs(tv.task.deadline), f"tlate{tv.task.id}")
             m.Add(tl >= tv.end - tv.task.deadline).OnlyEnforceIf(tv.scheduled)
             ctx.add_penalty(tl, late_w)
-
-    mk_w = ctx.weight("makespan")
-    if mk_w:
-        mk = m.NewIntVar(0, HM, "makespan")
-        for tv in ctx.task_vars.values():
-            m.Add(mk >= tv.end).OnlyEnforceIf(tv.scheduled)
-        ctx.add_penalty(mk, mk_w)
 
     stab_w = ctx.weight("stability")
     if stab_w:

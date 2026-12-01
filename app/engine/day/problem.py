@@ -160,6 +160,8 @@ class DayProblem:
     buffer_end_date: date | None = None
     # 拠点に属する未削除の設備・治具リソース（リソースID → DayResource）。
     resources: dict[int, DayResource] = field(default_factory=dict)
+    # オーダー納期遅れ（出荷日−1稼働日超）をHARD制約にするか（FalseはSOFT減点評価）。
+    lateness_hard: bool = False
 
     @property
     def num_days(self) -> int:

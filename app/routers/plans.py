@@ -40,7 +40,7 @@ class PlanCreateBody(ApiModel):
     order_reference_end_date: date | None = None
     # 画面で識別するための必須名。空欄・文字数・拠点内の重複はサービスで確認する。
     plan_name: str
-    # 未指定時は拠点の既定の計算設定を選ぶ。
+    # 未指定時は拠点でIDが最小の計算設定を選ぶ。
     calculation_setting_id: int | None = None
     base_plan_id: int | None = None
     use_master_as_base: bool = True

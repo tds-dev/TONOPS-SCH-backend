@@ -79,7 +79,7 @@ routers = [
     crud_router(m.ProductSwitchTime, "/product-switch-times", "Configuration", validate_write=validate_switch_time),
     crud_router(m.ProductSwitchRule, "/product-switch-rules", "Configuration", validate_write=validate_switch_rule),
     crud_router(m.CalculationSetting, "/calculation-settings", "Configuration",
-                write_handler=save_calculation_setting),
+                order_by="CalculationSettingID", write_handler=save_calculation_setting),
     crud_router(m.ProcessGroup, "/process-groups", "Products & processes", order_by="SortOrder",
                 write_handler=save_process_group, delete_handler=delete_process_group),
     crud_router(m.Product, "/products", "Products & processes", validate_write=validate_product_write),

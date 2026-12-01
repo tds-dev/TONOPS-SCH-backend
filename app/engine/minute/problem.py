@@ -35,7 +35,7 @@ class PTask:
     options: list[POption]
     release: int = 0  # 最早開始（分）
     deadline: int | None = None  # タスク単位の期限（分）
-    lock: PLock | None = None  # 固定位置（ロック・確定期間・作業中）
+    lock: PLock | None = None  # 固定位置（手動ロック済み）
     hint: PLock | None = None  # 前回の位置（初期解と安定性に使用）
     # 最新の製品工程から取得した許可曜日。Noneは制限無効または適用期間外。
     allowed_weekdays: list[int] | None = None
@@ -99,6 +99,8 @@ class Problem:
     dependencies: list[PDependency] = field(default_factory=list)
     changeovers: list[PChangeover] = field(default_factory=list)
     weights: dict[str, int] = field(default_factory=dict)
+    # オーダー納期遅れをHARD制約にするか（FalseはSOFT減点評価）。
+    lateness_hard: bool = False
 
     # 設備に適用する切替設定を、自動計算と手動編集で共用する。
     def changeover_for(self, resource_id: int) -> PChangeover | None:

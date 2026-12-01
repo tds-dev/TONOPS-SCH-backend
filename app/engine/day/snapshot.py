@@ -101,7 +101,7 @@ def build_day_problem(
     if calculation_inputs is not None:
         calculation_inputs.record_rows((plan, location, setting))
 
-    weights = dict(setting.ObjectiveWeightsJSON or {}) if setting else {}
+    weights = setting.weights_dict() if setting else {}
     if scope == "REPAIR":
         weights.setdefault("stability", 20)
 
@@ -416,8 +416,6 @@ def build_day_problem(
     base = assignments_of(plan.BasePlanID)
     if calculation_inputs is not None:
         calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
-    frozen_hours = setting.FrozenWindowHours if setting else 0
-    frozen_dt = start + timedelta(hours=frozen_hours)
 
     # ---- 各オーダー×各工程区分で最小SequenceNumber（日上限カウント対象の先頭工程）を特定する
     first_seq_by_order_group: dict[tuple[int, int], int] = {}
@@ -514,8 +512,6 @@ def build_day_problem(
         release_idx = order_release_idx.get(t.OrderID, 0)
         if t.EarliestStartAt is not None:
             release_idx = max(release_idx, _ceil_working_idx(t.EarliestStartAt.date(), ext_dates, date_to_ext))
-        if frozen_hours > 0:
-            release_idx = max(release_idx, _ceil_working_idx(frozen_dt.date(), ext_dates, date_to_ext))
 
         deadline_idx = (
             _floor_working_idx(t.DeadlineAt.date(), ext_dates, date_to_ext)
@@ -565,8 +561,7 @@ def build_day_problem(
             e_idx = date_to_ext.get(end_d)
             if s_idx is not None and e_idx is not None and e_idx >= s_idx:
                 pos = DayLock(prev.WorkerID, s_idx, e_idx, resource_id=prev.ResourceID)
-                frozen = prev is base.get(t.TaskID) and prev.StartAt < frozen_dt
-                if prev.IsLocked or frozen:
+                if prev.IsLocked:
                     dtask.lock = pos
                 elif 0 <= s_idx < len(working_days):
                     dtask.hint = pos
@@ -602,4 +597,5 @@ def build_day_problem(
         weights=weights,
         buffer_end_date=buf_last,
         resources=resources,
+        lateness_hard=bool(setting and setting.DeadLineConstraintType == "HARD"),
     )

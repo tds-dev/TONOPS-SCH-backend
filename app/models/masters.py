@@ -159,11 +159,25 @@ class ProductSwitchRule(AuditMixin, Base):
     IsForbidden = Column(Boolean, nullable=False, default=False)
 
 
+# 納期遅れ制約の種別（HARD＝必須、SOFT＝優先）。
+DEADLINE_CONSTRAINT_TYPES = ("HARD", "SOFT")
+
+
 class CalculationSetting(AuditMixin, Base):
-    """計算設定マスタ。計算で優先する条件の重みと固定期間を保持する。"""
+    """計算設定マスタ。計算で優先する条件の重みと納期制約区分を保持する。"""
 
     __tablename__ = "M_CalculationSettings"
-    __table_args__ = (CheckConstraint(in_check("TimeUnit", TIME_UNITS), name="TimeUnit"),)
+    __table_args__ = (
+        CheckConstraint(in_check("TimeUnit", TIME_UNITS), name="TimeUnit"),
+        CheckConstraint(in_check("DeadLineConstraintType", DEADLINE_CONSTRAINT_TYPES), name="DeadLineConstraintType"),
+        CheckConstraint("Unscheduled IS NULL OR Unscheduled >= 0", name="Unscheduled"),
+        CheckConstraint("DeadLine IS NULL OR DeadLine >= 0", name="DeadLine"),
+        CheckConstraint("IsInspectionReportDeadline IS NULL OR IsInspectionReportDeadline >= 0", name="IsInspectionReportDeadline"),
+        CheckConstraint("LateShift IS NULL OR LateShift >= 0", name="LateShift"),
+        CheckConstraint("EarlyShift IS NULL OR EarlyShift >= 0", name="EarlyShift"),
+        CheckConstraint("WorkerPriority IS NULL OR WorkerPriority >= 0", name="WorkerPriority"),
+        CheckConstraint("Stability IS NULL OR Stability >= 0", name="Stability"),
+    )
     # 計算設定の識別番号。計画からの参照にも使う。
     CalculationSettingID = Column(Integer, primary_key=True, autoincrement=True)
     # 拠点の識別番号。既存データのID値と所属関係は維持する。
@@ -171,10 +185,29 @@ class CalculationSetting(AuditMixin, Base):
     # 計算設定の表示名と、計算の時間単位。既定は日単位計算とする。
     CalculationSettingName = Column(String(100), nullable=False)
     TimeUnit = Column(String(10), nullable=False, default="DAY")
-    # 納期・段取りなどの評価の重み。探索時間の上限はサーバー共通設定で管理する。
-    ObjectiveWeightsJSON = Column(JSON, nullable=False, default=dict)
-    FrozenWindowHours = Column(Integer, nullable=False, default=0)
-    IsDefault = Column(Boolean, nullable=False, default=False)
+    # オーダー納期遅れの制約区分（HARD＝遅れる配置を禁止、SOFT＝重みで減点評価）。
+    DeadLineConstraintType = Column(String(10), nullable=False, default="SOFT", server_default=text("'SOFT'"))
+    # 評価の重み。NULLは未指定（計算エンジンの標準値を使用）、0は評価しない。
+    Unscheduled = Column(Integer, nullable=True)
+    DeadLine = Column(Integer, nullable=True)
+    IsInspectionReportDeadline = Column(Integer, nullable=True)
+    LateShift = Column(Integer, nullable=True)
+    EarlyShift = Column(Integer, nullable=True)
+    WorkerPriority = Column(Integer, nullable=True)
+    Stability = Column(Integer, nullable=True)
+
+    # NULL以外の重みカラムを計算エンジン参照用の辞書へ変換する。
+    def weights_dict(self) -> dict[str, int]:
+        mapping = {
+            "unscheduled": self.Unscheduled,
+            "lateness": self.DeadLine,
+            "task_deadline": self.IsInspectionReportDeadline,
+            "late_shift": self.LateShift,
+            "early_shift": self.EarlyShift,
+            "worker_priority": self.WorkerPriority,
+            "stability": self.Stability,
+        }
+        return {key: int(value) for key, value in mapping.items() if value is not None}
 
 
 # ---------------------------------------------------------------- テンプレート

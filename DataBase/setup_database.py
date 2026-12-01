@@ -130,7 +130,7 @@ def seed_sqlserver() -> None:
                 pass
         finally:
             cursor.close()
-    print("seed_demo_sqlserver.sqlの全初期データを登録しました（LocationID=1: センシング、LocationID=2: パン工場）。")
+    print("DBの作成・仮データ挿入が完了しました。")
 
 
 def setup_database() -> None:

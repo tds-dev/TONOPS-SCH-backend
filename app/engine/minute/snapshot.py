@@ -7,7 +7,7 @@
     着手可能なもの。その非集約・未完了タスク
   * 製品工程と数量から組み立てるリソース候補（グループ指定は所属リソースごとに展開）
   * 製品工程順と待ち時間から組み立てる対象タスク間の依存関係
-  * ロック: この計画と元計画のロック済み割付、および確定期間内に始まる元計画のタスク
+  * ロック: この計画と元計画のロック済み割付
   * ヒント: それ以外のこの計画（または元計画）の割付。初期解として使う
   * 拠点の有効な段取り替えマトリクスとルール
 """
@@ -59,7 +59,7 @@ def build_problem(
     horizon = int((end - start).total_seconds() // 60)
     to_min = lambda dt: int((dt - start).total_seconds() // 60)  # noqa: E731
 
-    weights = dict(setting.ObjectiveWeightsJSON or {}) if setting else {}
+    weights = setting.weights_dict() if setting else {}
     if scope == "REPAIR":
         weights.setdefault("stability", 20)
 
@@ -128,7 +128,6 @@ def build_problem(
     if calculation_inputs is not None:
         calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
         calculation_inputs.details["task_timings_and_options"] = conditions
-    frozen_end = (setting.FrozenWindowHours if setting else 0) * 60
 
     tasks: dict[int, PTask] = {}
     for t in task_rows:
@@ -139,7 +138,6 @@ def build_problem(
         release = order_release.get(t.OrderID, 0)
         if t.EarliestStartAt:
             release = max(release, to_min(t.EarliestStartAt))
-        release = max(release, frozen_end)  # 確定期間内には新しいタスクを開始しない
         task = PTask(
             id=t.TaskID, order_id=t.OrderID, name=f"{orders[t.OrderID].no} {t.TaskName}",
             options=options, release=release,
@@ -151,8 +149,7 @@ def build_problem(
         prev = own.get(t.TaskID) or base.get(t.TaskID)
         if prev is not None and prev.ResourceID is not None:
             pos = PLock(prev.ResourceID, to_min(prev.StartAt), to_min(prev.EndAt))
-            frozen = prev is base.get(t.TaskID) and pos.start < frozen_end
-            if (prev.IsLocked or frozen) and pos.end > 0 and pos.end > pos.start:
+            if prev.IsLocked and pos.end > 0 and pos.end > pos.start:
                 task.lock = pos
             elif 0 <= pos.start < horizon:
                 task.hint = pos
@@ -189,4 +186,5 @@ def build_problem(
     return Problem(
         horizon_start=start, horizon=horizon, tz=tz, resources=resources, tasks=tasks, orders=orders,
         dependencies=deps, changeovers=changeovers, weights=weights,
+        lateness_hard=bool(setting and setting.DeadLineConstraintType == "HARD"),
     )

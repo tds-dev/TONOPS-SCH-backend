@@ -52,11 +52,12 @@ def create_plan(
     name = validate_plan_name(db, location_id, plan_name)
     remarks = validate_plan_remarks(remarks)
     if calculation_setting_id is None:
+        # 計算設定が未指定の場合は、拠点内でIDが一番小さい計算設定を使う。
         setting = db.scalars(
             select(CalculationSetting).where(
                 CalculationSetting.LocationID == location_id,
                 CalculationSetting.TimeUnit == location.LocationTimeUnit,
-            ).order_by(CalculationSetting.IsDefault.desc())
+            ).order_by(CalculationSetting.CalculationSettingID.asc())
         ).first()
         if setting is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "この拠点の計算設定がありません")

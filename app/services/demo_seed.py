@@ -99,8 +99,8 @@ def seed_demo(db: Session, now: datetime | None = None) -> dict[str, int]:
     ))
 
     db.add(m.CalculationSetting(
-        LocationID=location.LocationID, CalculationSettingName="パン製造・納期優先", TimeUnit="MINUTE", IsDefault=True,
-        ObjectiveWeightsJSON={"lateness": 1000, "setup": 10, "makespan": 1, "unscheduled": 100000},
+        LocationID=location.LocationID, CalculationSettingName="パン製造・納期優先", TimeUnit="MINUTE",
+        DeadLineConstraintType="SOFT", Unscheduled=100000, DeadLine=1000,
         CreatedBy=USER,
     ))
 
