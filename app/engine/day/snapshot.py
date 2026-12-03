@@ -32,7 +32,14 @@ from app.models.masters import (
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
-from app.models.transactions import Order, Plan, PlanAssignment, Task
+from app.models.transactions import (
+    Order,
+    Plan,
+    PlanAssignment,
+    RUN_TYPE_FULL,
+    RUN_TYPE_PARTIAL,
+    Task,
+)
 from app.services.calendar_service import calendar_specs
 from app.services.process_group_resource_service import load_process_group_resources
 from app.services.product_validation import validate_weekday_settings
@@ -92,7 +99,7 @@ def _ceil_working_idx(target: date, ext_dates: list[date], date_to_ext: dict[dat
 
 # 計画の拠点に属する稼働日・作業者・オーダー・タスクを DayProblem へまとめる。
 def build_day_problem(
-    db: Session, plan: Plan, scope: str = "FULL", *, calculation_inputs: CalculationInputs | None = None
+    db: Session, plan: Plan, run_type: str = RUN_TYPE_FULL, *, calculation_inputs: CalculationInputs | None = None
 ) -> DayProblem:
     location = db.get(Location, plan.LocationID)
     setting = db.get(CalculationSetting, plan.CalculationSettingID)
@@ -102,7 +109,8 @@ def build_day_problem(
         calculation_inputs.record_rows((plan, location, setting))
 
     weights = setting.weights_dict() if setting else {}
-    if scope == "REPAIR":
+    # 部分計算かつ計算設定の安定性重みが未指定の場合は、既定値20を適用する。
+    if run_type == RUN_TYPE_PARTIAL:
         weights.setdefault("stability", 20)
 
     # ---- 計画期間と前後バッファの稼働日軸を構築する

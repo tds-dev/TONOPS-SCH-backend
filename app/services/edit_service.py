@@ -22,7 +22,14 @@ from app.engine.minute.evaluate import compute_kpis
 from app.engine.minute.problem import Problem
 from app.engine.minute.snapshot import build_problem
 from app.engine.solve import is_day_mode, write_day_evaluation, write_evaluation
-from app.models.transactions import Plan, PlanAssignment, SolverRun
+from app.models.transactions import (
+    Plan,
+    PlanAssignment,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_SUCCEEDED,
+    SOLVER_STATUS_LABELS,
+    SolverRun,
+)
 from app.services.plan_lifecycle import NON_BLOCKING_HARD
 
 
@@ -197,20 +204,20 @@ def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
     # 計算履歴は、ログへ渡すために必要な値を読み、保存確定後も再取得せずに使う。
     latest = db.execute(
         select(
-            SolverRun.RunID, SolverRun.Status, SolverRun.Scope, SolverRun.StartAt, SolverRun.EndAt,
-            SolverRun.SolverStatus, SolverRun.ProgressJSON,
+            SolverRun.RunID, SolverRun.Status, SolverRun.Type, SolverRun.StartAt, SolverRun.EndAt,
+            SolverRun.SolverStatus, SolverRun.ResultLogJSON,
         )
         .where(SolverRun.PlanID == plan.PlanID)
         .order_by(SolverRun.RunID.desc())
         .limit(1)
     ).first()
-    progress = (latest.ProgressJSON or {}) if latest is not None else {}
+    progress = (latest.ResultLogJSON or {}) if latest is not None else {}
     follow_up = (
         latest is not None and latest.StartAt is not None and latest.EndAt is not None
-        and latest.Status in ("SUCCEEDED", "FAILED")
+        and latest.Status in (RUN_STATUS_SUCCEEDED, RUN_STATUS_FAILED)
         and (
             progress.get("stopReason") in ("TIME_LIMIT", "GAP_LIMIT")
-            or latest.SolverStatus == "UNKNOWN"
+            or latest.SolverStatus == SOLVER_STATUS_LABELS["UNKNOWN"]
             or progress.get("resultSaved") is False
         )
     )
@@ -286,7 +293,7 @@ def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
     db.commit()
     if saved is not None and latest is not None:
         write_calculation_log(
-            latest.RunID, latest.Status, latest.StartAt, latest.EndAt, latest.Scope,
+            latest.RunID, latest.Status, latest.StartAt, latest.EndAt, latest.Type,
             calculation_inputs, problem, None, saved, progress, sorted(problem.tasks.keys() - new.keys()),
             manual_edit={
                 "saved_at": datetime.now(JST),

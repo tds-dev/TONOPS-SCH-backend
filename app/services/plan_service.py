@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from app.core.timeutil import jst_now
 from app.models.masters import CalculationSetting, Location
-from app.models.transactions import Plan, PlanAssignment, PlanViolation, SolverRun
+from app.models.transactions import (
+    Plan,
+    PlanAssignment,
+    PlanViolation,
+    RUN_STATUS_RUNNING,
+    RUN_TYPE_FULL,
+    SolverRun,
+)
 from app.engine.common.result import SAssignment
 from app.engine.day.snapshot import build_day_problem
 from app.engine.minute.snapshot import build_problem
@@ -126,9 +133,9 @@ def update_plan(db: Session, plan_id: int, values: dict[str, Any], user: str) ->
             raise HTTPException(422, "ロケーションの計算モードと同じ計算設定を指定してください。")
     conditions_changed = (start, end, setting_id) != (plan.StartAt, plan.EndAt, plan.CalculationSettingID)
     if conditions_changed and db.scalar(select(SolverRun.RunID).where(
-        SolverRun.PlanID == plan.PlanID, SolverRun.Status.in_(["QUEUED", "RUNNING"]),
+        SolverRun.PlanID == plan.PlanID, SolverRun.Status == RUN_STATUS_RUNNING,
     )) is not None:
-        raise HTTPException(409, "計算の待機中・実行中は計画条件を変更できません。")
+        raise HTTPException(409, "計算の実行中は計画条件を変更できません。")
     try:
         plan.PlanName = name
         plan.Remarks = remarks
@@ -168,18 +175,19 @@ def update_plan(db: Session, plan_id: int, values: dict[str, Any], user: str) ->
         raise
 
 
-# 下書き計画の重複実行を確認して、計算の実行要求を登録する。
-def queue_run(db: Session, plan: Plan, user: str, scope: str = "FULL") -> SolverRun:
+# 下書き計画の重複実行を確認して、計算中状態の実行レコードを登録する。
+def create_run(db: Session, plan: Plan, user: str, run_type: str = RUN_TYPE_FULL) -> SolverRun:
     if plan.Status != "DRAFT":
         raise HTTPException(status.HTTP_409_CONFLICT, f"Only DRAFT plans can be solved (plan is {plan.Status})")
     busy = db.scalar(
-        select(SolverRun.RunID).where(SolverRun.PlanID == plan.PlanID, SolverRun.Status.in_(["QUEUED", "RUNNING"]))
+        select(SolverRun.RunID).where(SolverRun.PlanID == plan.PlanID, SolverRun.Status == RUN_STATUS_RUNNING)
     )
     if busy is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Plan already has an active solver run ({busy})")
+    now = jst_now()
     run = SolverRun(
-        PlanID=plan.PlanID, Status="QUEUED", Scope=scope, RequestedBy=user, RequestedAt=jst_now(),
-        CreatedBy=user,
+        PlanID=plan.PlanID, Status=RUN_STATUS_RUNNING, Type=run_type, RequestedBy=user, RequestedAt=now,
+        StartAt=now, CreatedBy=user,
     )
     db.add(run)
     db.commit()

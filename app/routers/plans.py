@@ -2,13 +2,14 @@
 
 ボード表示・手動編集・比較・実績登録は app/routers/board.py。
 """
-import time
 from datetime import date, datetime
+from threading import Thread
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core import db as dbmod
 from app.core.db import get_db
@@ -16,11 +17,25 @@ from app.core.timeutil import to_jst_naive
 from app.engine.common.kpi_keys import normalize_kpis
 from app.engine.solve import execute_run
 from app.models.masters import Resource, Location, Worker
-from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanViolation, SolverRun, Task
+from app.models.transactions import (
+    Order,
+    Plan,
+    PlanAssignment,
+    PlanKpi,
+    PlanViolation,
+    RUN_STATUS_CANCELLED,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_RUNNING,
+    RUN_STATUS_SUCCEEDED,
+    RUN_TYPE_FULL,
+    RUN_TYPES,
+    SolverRun,
+    Task,
+)
 from app.routers.deps import current_user
 from app.schemas.base import ApiModel, JstDatetime, coerce, schemas_for
 from app.services.plan_lifecycle import approve_plan, copy_plan, discard_plan
-from app.services.plan_service import create_plan, queue_run, update_plan
+from app.services.plan_service import create_plan, create_run, update_plan
 
 PlanRead, _, _ = schemas_for(Plan)
 RunRead, _, _ = schemas_for(SolverRun)
@@ -58,10 +73,10 @@ class PlanUpdateBody(ApiModel):
     calculation_setting_id: int | None = None
 
 
-# 計算対象と完了待機の指定。探索時間はサーバー共通設定で制御する。
+# 計算種別と完了待機の指定。探索時間はサーバー共通設定で制御する。
 class SolveBody(ApiModel):
-    scope: str = "FULL"  # FULL または REPAIR
-    wait: bool = False  # 同期計算を指定した場合はリクエスト内で実行する。通常はワーカーが実行する
+    type: str = RUN_TYPE_FULL  # 全体計算 または 部分計算
+    wait: bool = False  # 同期計算を指定した場合はリクエスト内で実行する。通常はバックグラウンドスレッドで即実行する
 
 
 # 割付の表示に必要なオーダー・タスク・設備または作業者・日時。
@@ -134,18 +149,31 @@ def patch_plan(plan_id: int, body: PlanUpdateBody, db: Session = Depends(get_db)
     return update_plan(db, plan_id, values, user)
 
 
+# リクエスト完了後も計算を継続できるよう、独立したDBセッションで実行する。
+def _start_background_run(bind, run_id: int) -> None:
+    factory = sessionmaker(bind=bind, expire_on_commit=False)
+
+    def worker() -> None:
+        with factory() as s:
+            execute_run(s, run_id, factory)
+
+    Thread(target=worker, daemon=True).start()
+
+
 @router.post("/plans/{plan_id}/solve", response_model=RunRead, status_code=status.HTTP_202_ACCEPTED)
 def post_solve(
     plan_id: int, body: SolveBody, response: Response,
     db: Session = Depends(get_db), user: str = Depends(current_user),
 ):
-    """計算をキューに登録する。`wait: true` の場合はリクエスト内で計算する。"""
-    if body.scope not in ("FULL", "REPAIR"):
-        raise HTTPException(422, "scope must be FULL or REPAIR")
-    run = queue_run(db, _plan_or_404(db, plan_id), user, body.scope)
+    """計算を「計算中」として登録し即開始する。`wait: true` の場合はリクエスト内で同期計算する。"""
+    if body.type not in RUN_TYPES:
+        raise HTTPException(422, "type は 全体計算 または 部分計算 を指定してください")
+    run = create_run(db, _plan_or_404(db, plan_id), user, body.type)
     if body.wait:
         run = execute_run(db, run.RunID)
         response.status_code = status.HTTP_200_OK
+    else:
+        _start_background_run(db.get_bind(), run.RunID)
     return run
 
 
@@ -166,10 +194,10 @@ def get_run(run_id: int, db: Session = Depends(get_db)):
 
 @router.post("/solver-runs/{run_id}/cancel", response_model=RunRead)
 def cancel_run(run_id: int, db: Session = Depends(get_db)):
-    """待機中の実行は即座に、実行中のものは数秒以内に停止し、それまでの最良解を残す。"""
+    """計算中の実行を中止状態にし、数秒以内に停止してそれまでの最良解を残す。"""
     run = get_run(run_id, db)
-    if run.Status in ("QUEUED", "RUNNING"):
-        run.Status = "CANCELLED"
+    if run.Status == RUN_STATUS_RUNNING:
+        run.Status = RUN_STATUS_CANCELLED
         db.commit()
     return run
 
@@ -263,7 +291,7 @@ def run_events(run_id: int):
                     yield 'event: error\ndata: {"message": "not found"}\n\n'
                     return
                 payload = RunRead.model_validate(run).model_dump_json(by_alias=True)
-                done = run.Status in ("SUCCEEDED", "FAILED", "CANCELLED")
+                done = run.Status in (RUN_STATUS_SUCCEEDED, RUN_STATUS_FAILED, RUN_STATUS_CANCELLED)
             if payload != last:
                 yield f"data: {payload}\n\n"
                 last = payload

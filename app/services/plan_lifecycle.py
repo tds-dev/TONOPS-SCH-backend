@@ -19,7 +19,16 @@ from sqlalchemy.orm import Session
 from app.core.timeutil import jst_now
 from app.engine.common.kpi_keys import normalize_kpis
 from app.models.masters import Location
-from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanViolation, SolverRun, Task
+from app.models.transactions import (
+    Order,
+    Plan,
+    PlanAssignment,
+    PlanKpi,
+    PlanViolation,
+    RUN_STATUS_RUNNING,
+    SolverRun,
+    Task,
+)
 from app.services.plan_validation import copy_plan_name, flush_named_plan, validate_plan_name
 
 # 承認を妨げない必須違反（未割付は「計画に入らなかった」だけで、計画自体は実行可能）
@@ -32,10 +41,10 @@ def _require_draft(plan: Plan) -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"下書きの計画のみ操作できます（現在: {plan.Status}）")
 
 
-# 対象計画で待機中または実行中の計算要求を調べる。
+# 対象計画で実行中の計算要求を調べる。
 def _active_run(db: Session, plan_id: int) -> int | None:
     return db.scalar(
-        select(SolverRun.RunID).where(SolverRun.PlanID == plan_id, SolverRun.Status.in_(["QUEUED", "RUNNING"]))
+        select(SolverRun.RunID).where(SolverRun.PlanID == plan_id, SolverRun.Status == RUN_STATUS_RUNNING)
     )
 
 

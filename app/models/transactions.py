@@ -27,8 +27,25 @@ ORDER_STATUSES = ["OPEN", "PLANNED", "IN_PROGRESS", "DONE", "CANCELLED"]
 TASK_STATUSES = ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELLED"]
 PLAN_STATUSES = ["DRAFT", "MASTER", "SUPERSEDED", "DISCARDED", "ARCHIVED"]
 ASSIGNMENT_SOURCES = ["SOLVER", "MANUAL", "IMPORT"]
-RUN_STATUSES = ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
-RUN_SCOPES = ["FULL", "REPAIR"]
+# 計算実行の状態（待機中は廃止し、登録時点で計算中とする）。
+RUN_STATUS_RUNNING = "計算中"
+RUN_STATUS_SUCCEEDED = "成功"
+RUN_STATUS_FAILED = "失敗"
+RUN_STATUS_CANCELLED = "中止"
+RUN_STATUSES = [RUN_STATUS_RUNNING, RUN_STATUS_SUCCEEDED, RUN_STATUS_FAILED, RUN_STATUS_CANCELLED]
+# 計算種別（全体計算または部分計算）。
+RUN_TYPE_FULL = "全体計算"
+RUN_TYPE_PARTIAL = "部分計算"
+RUN_TYPES = [RUN_TYPE_FULL, RUN_TYPE_PARTIAL]
+# CP-SATの終了ステータスをDB保存用の日本語ラベルへ変換する対応表。
+SOLVER_STATUS_LABELS = {
+    "OPTIMAL": "最適解",
+    "FEASIBLE": "実行可能解",
+    "INFEASIBLE": "解なし",
+    "MODEL_INVALID": "モデル不正",
+    "UNKNOWN": "実行可能解未取得",
+}
+SOLVER_STATUSES = list(SOLVER_STATUS_LABELS.values())
 SEVERITIES = ["HARD", "SOFT", "INFO"]
 # 作業終了時だけ完了・中断を記録する。作業中はStatusとEndAtをNULLにする。
 ACTUAL_STATUSES = ["DONE", "SUSPENDED"]
@@ -179,36 +196,38 @@ class PlanAssignment(AuditMixin, Base):
 
 
 class SolverRun(AuditMixin, Base):
-    """ソルバー実行 — ワーカーがポーリングする作業キューも兼ねる。"""
+    """ソルバー実行履歴・結果。登録時に計算中として開始し、探索結果を保存する。"""
 
     # 計算依頼・進捗・結果をT_SolverRunResultへ保存する。
     __tablename__ = "T_SolverRunResult"
     __table_args__ = (
         CheckConstraint(in_check("Status", RUN_STATUSES), name="Status"),
-        CheckConstraint(in_check("Scope", RUN_SCOPES), name="Scope"),
-        # 待機中の計算依頼を受付順に探す索引。定義名もテーブル名へ揃える。
+        CheckConstraint(in_check("Type", RUN_TYPES), name="Type"),
+        CheckConstraint(in_check("SolverStatus", SOLVER_STATUSES, nullable=True), name="SolverStatus"),
+        # 状態と受付日時で計算履歴を探す索引。
         Index("IX_T_SolverRunResult_Status_RequestedAt", "Status", "RequestedAt"),
     )
     # 計算実行の識別番号と、その計算を依頼した計画。
     RunID = Column(Integer, primary_key=True, autoincrement=True)
     PlanID = Column(Integer, ForeignKey("T_Plans.PlanID"), nullable=False)
-    # 実行状態と、全体計算・部分再計算の区分。
-    Status = Column(String(20), nullable=False, default="QUEUED")
-    Scope = Column(String(20), nullable=False, default="FULL")
+    # 実行状態（計算中・成功・失敗・中止）と、計算種別（全体計算・部分計算）。
+    Status = Column(String(20), nullable=False, default=RUN_STATUS_RUNNING)
+    Type = Column(String(20), nullable=False, default=RUN_TYPE_FULL)
     # 依頼者と、受付・開始・終了の時刻。
     RequestedBy = Column(String(254), nullable=False)
     RequestedAt = Column(DateTime, nullable=False)
     StartAt = Column(DateTime, nullable=True)
     EndAt = Column(DateTime, nullable=True)
-    # 時間で打ち切らず、計算エンジンが返す終了状態を保存する。
+    # 計算エンジン（CP-SAT）の探索時間（ミリ秒）。
+    CalculationTimeMs = Column(Integer, nullable=True)
+    # 計算エンジンが返す終了状態（日本語）。
     SolverStatus = Column(String(20), nullable=True)
-    # 得られた計画の評価値と、計算中に求めた評価値の境界。
-    ObjectiveValue = Column(Float, nullable=True)
-    BestBound = Column(Float, nullable=True)
-    # 計算対象のタスク数、進捗の詳細、失敗時の理由。
+    # 得られた計画のペナルティ合計値と、探索で求めた理論上の下限値。
+    PenaltyTotal = Column(Float, nullable=True)
+    PenaltyLower = Column(Float, nullable=True)
+    # 計算対象のタスク数と、進捗・結果・エラー情報を含むJSON。
     TaskCount = Column(Integer, nullable=True)
-    ProgressJSON = Column(JSON, nullable=True)
-    ErrorMessage = Column(Text, nullable=True)
+    ResultLogJSON = Column(JSON, nullable=True)
 
 
 class PlanKpi(Base):

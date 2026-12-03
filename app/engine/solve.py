@@ -24,7 +24,18 @@ from app.engine.minute.evaluate import check_schedule, compute_kpis
 from app.engine.minute.problem import Problem
 from app.engine.minute.snapshot import build_problem
 from app.models.masters import CalculationSetting
-from app.models.transactions import Plan, PlanAssignment, PlanKpi, PlanViolation, SolverRun
+from app.models.transactions import (
+    Plan,
+    PlanAssignment,
+    PlanKpi,
+    PlanViolation,
+    RUN_STATUS_CANCELLED,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_RUNNING,
+    RUN_STATUS_SUCCEEDED,
+    SOLVER_STATUS_LABELS,
+    SolverRun,
+)
 
 PROGRESS_EVERY_SEC = 1.0
 CANCEL_CHECK_EVERY_SEC = 2.0
@@ -125,7 +136,7 @@ def _progress_writer(factory: sessionmaker, run_id: int) -> Callable[[dict], Non
         with factory() as s:
             run = s.get(SolverRun, run_id)
             if run is not None:
-                run.ProgressJSON = {**(run.ProgressJSON or {}), **progress}
+                run.ResultLogJSON = {**(run.ResultLogJSON or {}), **progress}
                 s.commit()
 
     return write
@@ -141,14 +152,14 @@ def _cancel_checker(factory: sessionmaker, run_id: int) -> Callable[[], bool]:
             last[0] = now
             with factory() as s:
                 status = s.scalar(select(SolverRun.Status).where(SolverRun.RunID == run_id))
-                cancelled[0] = status == "CANCELLED"
+                cancelled[0] = status == RUN_STATUS_CANCELLED
         return cancelled[0]
 
     return check
 
 
 def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None = None) -> SolverRun:
-    """QUEUED（またはワーカーが取得済みの RUNNING）の実行を同期で処理する。"""
+    """登録済みの計算依頼（計算中）を同期で処理する。"""
     from app.engine.day.solver import solve_day_problem  # OR-Tools は計算時にのみ import する
     from app.engine.minute.solver import solve_problem
 
@@ -157,9 +168,9 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
     run_started = time.perf_counter()
     run = db.get(SolverRun, run_id)
     plan = db.get(Plan, run.PlanID)
-    run.Status, run.StartAt = "RUNNING", run.StartAt or jst_now()
-    started_at, scope = run.StartAt, run.Scope
-    run.ProgressJSON = {
+    run.Status, run.StartAt = RUN_STATUS_RUNNING, run.StartAt or jst_now()
+    started_at, run_type = run.StartAt, run.Type
+    run.ResultLogJSON = {
         "timeLimitSeconds": settings.solver_max_time_seconds,
         "relativeGapLimit": settings.solver_relative_gap_limit,
     }
@@ -172,11 +183,11 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
         # 計算設定の時間単位に応じて、日次バケット方式と分単位方式を切り替える。
         inputs_started = time.perf_counter()
         if is_day_mode(db, plan):
-            problem = build_day_problem(db, plan, scope, calculation_inputs=calculation_inputs)
+            problem = build_day_problem(db, plan, run_type, calculation_inputs=calculation_inputs)
         else:
-            problem = build_problem(db, plan, scope, calculation_inputs=calculation_inputs)
+            problem = build_problem(db, plan, run_type, calculation_inputs=calculation_inputs)
         run.TaskCount = len(problem.tasks)
-        run.ProgressJSON = {**run.ProgressJSON, "inputSeconds": round(time.perf_counter() - inputs_started, 3)}
+        run.ResultLogJSON = {**run.ResultLogJSON, "inputSeconds": round(time.perf_counter() - inputs_started, 3)}
         db.commit()
         on_progress = _progress_writer(factory, run_id)
         should_stop = _cancel_checker(factory, run_id)
@@ -199,25 +210,30 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
             db.flush()
         retained = saved is None and bool(final_task_ids)
         scheduled = len(problem.tasks.keys() & final_task_ids)
-        if run.Status == "CANCELLED":
+        # 失敗理由のエラーメッセージはResultLogJSON内へ統合して記録する。
+        error_message: str | None = None
+        if run.Status == RUN_STATUS_CANCELLED:
             result.stop_reason = "CANCELLED"
         elif feasible:
-            run.Status = "SUCCEEDED"
+            run.Status = RUN_STATUS_SUCCEEDED
         else:
-            run.Status = "FAILED"
+            run.Status = RUN_STATUS_FAILED
             if result.stop_reason == "TIME_LIMIT":
-                run.ErrorMessage = "時間内に実行可能解が得られませんでした。"
+                error_message = "時間内に実行可能解が得られませんでした。"
             else:
                 reason = {
                     "UNKNOWN": "実行可能解が得られませんでした。",
                     "INFEASIBLE": "条件を満たす解が存在しません。",
                     "MODEL_INVALID": "計算モデルが不正です。",
                 }.get(result.status, result.status)
-                run.ErrorMessage = " ".join([reason, *result.notes])
-        run.SolverStatus = result.status
-        run.ObjectiveValue, run.BestBound = result.objective, result.bound
-        run.ProgressJSON = {
-            **(run.ProgressJSON or {}), "wallTime": round(result.wall_time, 2),
+                error_message = " ".join([reason, *result.notes])
+        # CP-SATの終了ステータスは日本語ラベルへ変換して保存する。
+        run.SolverStatus = SOLVER_STATUS_LABELS.get(result.status, result.status)
+        # 計算エンジン（CP-SAT）の探索時間（wall_time）をミリ秒で記録する。
+        run.CalculationTimeMs = int(round(result.wall_time * 1000))
+        run.PenaltyTotal, run.PenaltyLower = result.objective, result.bound
+        result_log = {
+            **(run.ResultLogJSON or {}), "wallTime": round(result.wall_time, 2),
             "objective": result.objective, "bound": result.bound,
             "modelSeconds": round(result.model_seconds, 3),
             "saveSeconds": round(time.perf_counter() - save_started, 3) if saved is not None else None,
@@ -230,25 +246,28 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
             "solverScheduled": len(result.assignments),
             "resultSaved": saved is not None, "existingAssignmentsRetained": retained, "notes": result.notes,
         }
+        if error_message:
+            result_log["errorMessage"] = error_message
+        run.ResultLogJSON = result_log
     except Exception:
         db.rollback()
         result = None
         run = db.get(SolverRun, run_id)
-        run.Status = "FAILED"
-        run.ErrorMessage = traceback.format_exc()[-4000:]
+        run.Status = RUN_STATUS_FAILED
+        run.ResultLogJSON = {**(run.ResultLogJSON or {}), "errorMessage": traceback.format_exc()[-4000:]}
     ended_at = jst_now()
     run.EndAt = ended_at
     finished_status = run.Status
-    completed_progress = dict(run.ProgressJSON or {})
+    completed_progress = dict(run.ResultLogJSON or {})
     commit_started = time.perf_counter()
     db.commit()
     # 完了結果は解の有無にかかわらず出力し、中止時は最良解が保存された実行だけを出力する。
-    if result is not None and (finished_status != "CANCELLED" or saved is not None):
+    if result is not None and (finished_status != RUN_STATUS_CANCELLED or saved is not None):
         # 確定に要した時間はコミット後に取得できるため、ファイルへ記録する。
         completed_progress["commitSeconds"] = round(time.perf_counter() - commit_started, 3)
         completed_progress["totalSeconds"] = round(time.perf_counter() - run_started, 3)
         write_calculation_log(
-            run_id, finished_status, started_at, ended_at, scope, calculation_inputs, problem, result, saved,
+            run_id, finished_status, started_at, ended_at, run_type, calculation_inputs, problem, result, saved,
             completed_progress, sorted(problem.tasks.keys() - final_task_ids),
         )
     return run

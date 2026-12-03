@@ -28,7 +28,14 @@ from app.engine.minute.problem import (
     Problem,
 )
 from app.models.masters import CalculationSetting, Location, ProductSwitchTime, Resource
-from app.models.transactions import Order, Plan, PlanAssignment, Task
+from app.models.transactions import (
+    Order,
+    Plan,
+    PlanAssignment,
+    RUN_TYPE_FULL,
+    RUN_TYPE_PARTIAL,
+    Task,
+)
 from app.services.calendar_service import working_time
 from app.services.product_switch_service import validate_switch_rule_scope
 from app.services.task_conditions import build_task_conditions
@@ -49,7 +56,7 @@ def _windows(intervals: list[Interval], problem_start, horizon: int) -> list[tup
 
 # 計画の拠点に属するタスク・設備・カレンダー・ルールを分単位計算条件へまとめる。
 def build_problem(
-    db: Session, plan: Plan, scope: str = "FULL", *, calculation_inputs: CalculationInputs | None = None
+    db: Session, plan: Plan, run_type: str = RUN_TYPE_FULL, *, calculation_inputs: CalculationInputs | None = None
 ) -> Problem:
     # 対象の拠点情報。現地時刻や既定設定の参照に使う。
     location = db.get(Location, plan.LocationID)
@@ -60,7 +67,8 @@ def build_problem(
     to_min = lambda dt: int((dt - start).total_seconds() // 60)  # noqa: E731
 
     weights = setting.weights_dict() if setting else {}
-    if scope == "REPAIR":
+    # 部分計算かつ計算設定の安定性重みが未指定の場合は、既定値20を適用する。
+    if run_type == RUN_TYPE_PARTIAL:
         weights.setdefault("stability", 20)
 
     # ---- リソースとカレンダー
