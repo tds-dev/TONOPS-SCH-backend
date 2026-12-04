@@ -7,10 +7,10 @@ DB新規作成・テーブル作成・デモデータ登録実行方法
 Set-Location -LiteralPath 'C:\Users\taisei_fujita\Desktop\TONOPS-SCH-backend\TONOPS-SCH-backend'
 
 2.初期設定スクリプトを実行。
-python -m DataBase.setup_database
+python -m DataBase_Sensing.setup_sensing_database
 
 --------------------------------------------------------------------------------------------------------------
-DataBase配下のDB・テーブル作成とデモデータ登録を行う初期設定用プログラム。
+DataBase_Sensing配下のDB（TONOPS-SCH）・テーブル作成とデモデータ登録を行う初期設定用プログラム。
 製品・工程・実行候補をM_Product・M_ProductProcesses・M_ProductProcessResourcesへ登録する。
 日単位の設備候補はM_ProductProcessGroupResources、リソース・リソースグループの対象工程区分はM_Resources・M_ResourceGroups.ProcessGroupID、作業者スキルマップ（担当可否・教育向け優先割当IsPriority）はM_WorkerProcessGroupSkillMapへ製品×工程区分で保存する。検査成績書納期はT_Orders.InspectionReportDeadLine、対象工程フラグはM_ProductProcesses.IsInspectionReportTargetFlagで管理する。
 既存DBの設備候補移行にはquery/add_product_process_group_resources_sqlserver.sqlを使用する。
@@ -23,7 +23,8 @@ DataBase配下のDB・テーブル作成とデモデータ登録を行う初期�
 2026-11-26: M_Resources.CapacityをNULL許可（初期値NULL・仮データはすべてNULL）へ変更し、M_Resources.DailyCapacityQuantity（int・NULL許可・初期値NULL）とM_ProductProcesses.MaxHolidaysAfter（int・NULL許可・初期値NULL）をモデル・DBクエリ・仮データへ反映した。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名し、T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除した。
 オーダーの複数作業者指定はT_OrderWorkers（OrderWorkerID・OrderID・WorkerIDの3列）に保存し、計画計算への反映は後続フェーズで行う。
 
-バックエンドのルートで python -m DataBase.setup_database を実行する。
+バックエンドのルートで python -m DataBase_Sensing.setup_sensing_database を実行する。
+SQL Server接続時は .env の DATABASE_URL のDB名にかかわらず、対象DBを TONOPS-SCH に固定して作成・接続する。
 テーブルはモデルから作成し、SQL Serverの初期データはquery/seed_demo_sqlserver.sqlを実行して登録する。
 SQLファイル内のUSEは除き、アプリの接続設定で指定したDBへ登録する。
 LocationID=1にセンシング（12月分割付試験データ）、LocationID=2にパン工場（分単位マスタデータのみ。トランザクションデータは登録しない）を登録する。
@@ -54,33 +55,45 @@ from pathlib import Path
 import re
 
 from sqlalchemy import create_engine, select, text
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import Engine, URL, make_url
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
 
 from app import models  # noqa: F401  全テーブルの定義を登録する。
 from app.core.config import get_settings
-from app.core.db import Base, SessionLocal, engine
+from app.core.db import Base, make_engine
 from app.models.masters import Location
 from app.services.demo_seed import DEMO_LOCATION_NAME, seed_demo
 
+# このスクリプトが作成・初期化するSQL Serverデータベース名。
+TARGET_DATABASE_NAME = "TONOPS-SCH"
 
-def ensure_database() -> None:
-    """設定されたSQL ServerのDBが存在しない場合だけ作成する。"""
-    # アプリ本体と同じ接続設定を使い、別のDBを作らないようにする。
+
+def resolve_target_url(database_name: str = TARGET_DATABASE_NAME) -> URL:
+    """接続設定のURLを取得し、SQL Serverの場合は対象DB名を指定値へ切り替える。"""
     url = make_url(get_settings().database_url)
     if not url.drivername.startswith("mssql"):
+        return url
+    if not database_name or "]" in database_name:
+        raise SystemExit(f"データベース名が不正: {database_name!r}")
+    return url.set(database=database_name)
+
+
+def ensure_database(target_url: URL) -> None:
+    """対象のSQL Serverデータベースが存在しない場合だけ作成する。"""
+    if not target_url.drivername.startswith("mssql"):
         return
     # DB名をSQLの識別子として扱えるか確認する。
-    name = url.database
+    name = target_url.database
     if not name or "]" in name:
         raise SystemExit(f"DATABASE_URL のデータベース名が不正: {name!r}")
     # 対象DBを作る前に、管理用のmasterへ接続する。
-    master = create_engine(url.set(database="master"), isolation_level="AUTOCOMMIT")
+    master = create_engine(target_url.set(database="master"), isolation_level="AUTOCOMMIT")
     try:
         try:
             connection = master.connect()
         except DBAPIError as exc:
-            raise SystemExit(connection_help(url, exc)) from None
+            raise SystemExit(connection_help(target_url, exc)) from None
         with connection:
             if connection.execute(text("SELECT DB_ID(:name)"), {"name": name}).scalar() is None:
                 connection.execute(text(f"CREATE DATABASE [{name}]"))
@@ -109,7 +122,7 @@ def connection_help(url: URL, exc: DBAPIError) -> str:
     return "\n".join(lines)
 
 
-def seed_sqlserver() -> None:
+def seed_sqlserver(target_engine: Engine) -> None:
     """手動登録と同じSQLから、センシング（LocationID=1）とパン工場（LocationID=2）の初期データを登録する。"""
     # 実行ディレクトリに依存せず、初期設定スクリプトと同じフォルダのSQLを読む。
     seed_path = Path(__file__).resolve().parent / "query" / "seed_demo_sqlserver.sql"
@@ -118,7 +131,7 @@ def seed_sqlserver() -> None:
     script = re.sub(r"(?im)^[ \t]*USE[ \t]+\[TONOPS-SCH\];[ \t]*\r?$", "", script)
     script = re.sub(r"(?im)^[ \t]*GO[ \t]*\r?$", "", script)
     # 登録SQL自身がトランザクションを管理するため、ドライバー側の自動開始を無効にする。
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+    with target_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         if connection.scalar(select(Location.LocationID).limit(1)) is not None:
             print("既存データがあるため、仮データの追加・変更を行いませんでした。全件再登録にはDBを再作成してください。")
             return
@@ -135,31 +148,38 @@ def seed_sqlserver() -> None:
 
 def setup_database() -> None:
     """DB・テーブルを作成し、SQL Serverでは共通SQLから全仮データを登録する。"""
-    ensure_database()
-    # 現在のモデル定義でテーブルを作成する。DB構成を変更した場合は、DBを削除してから実行する。
-    Base.metadata.create_all(engine)
-    if engine.dialect.name == "mssql":
-        seed_sqlserver()
-        return
-    # SQLite接続では、従来のPythonデモ登録を維持する。
-    with SessionLocal() as db:
-        # 削除済みも含めてデモ拠点を確認し、再実行による重複を防ぐ。
-        demo_id = db.scalar(select(Location.LocationID).where(Location.LocationName == DEMO_LOCATION_NAME))
-        if demo_id is None:
-            # 初期データの登録件数を受け取り、下書き計画も作成されたことを通知する。
-            result = seed_demo(db)
-            print(f"パン工場の仮データを登録しました（オーダー{result['orders']}件・下書き計画{result['plans']}件・"
-                  f"作業者{result['workers']}人・工程リンク{result['workerSkillMaps']}件・"
-                  f"作業者勤務{result['workerCalendars']}件・不在{result['workerCalendarExceptions']}件）。")
-        else:
-            # 登録済みの内容を保持したことを明示し、新しいデモへ更新されたとの誤解を避ける。
-            print("デモデータは登録済みのため、追加・変更を行いませんでした。")
+    target_url = resolve_target_url(TARGET_DATABASE_NAME)
+    ensure_database(target_url)
+    # 対象DB（TONOPS-SCH）専用のエンジンを作成し、.envの接続先DB名と独立して初期化する。
+    target_engine = make_engine(target_url.render_as_string(hide_password=False))
+    try:
+        # 現在のモデル定義でテーブルを作成する。DB構成を変更した場合は、DBを削除してから実行する。
+        Base.metadata.create_all(target_engine)
+        if target_engine.dialect.name == "mssql":
+            seed_sqlserver(target_engine)
+            return
+        # SQLite接続では、従来のPythonデモ登録を維持する。
+        session_factory = sessionmaker(bind=target_engine, autoflush=False, expire_on_commit=False)
+        with session_factory() as db:
+            # 削除済みも含めてデモ拠点を確認し、再実行による重複を防ぐ。
+            demo_id = db.scalar(select(Location.LocationID).where(Location.LocationName == DEMO_LOCATION_NAME))
+            if demo_id is None:
+                # 初期データの登録件数を受け取り、下書き計画も作成されたことを通知する。
+                result = seed_demo(db)
+                print(f"パン工場の仮データを登録しました（オーダー{result['orders']}件・下書き計画{result['plans']}件・"
+                      f"作業者{result['workers']}人・工程リンク{result['workerSkillMaps']}件・"
+                      f"作業者勤務{result['workerCalendars']}件・不在{result['workerCalendarExceptions']}件）。")
+            else:
+                # 登録済みの内容を保持したことを明示し、新しいデモへ更新されたとの誤解を避ける。
+                print("デモデータは登録済みのため、追加・変更を行いませんでした。")
+    finally:
+        target_engine.dispose()
 
 
 def main() -> None:
     """コマンドから初期設定を実行し、完了メッセージだけを表示する。"""
     # 未定義のオプションで誤って実行しないよう、引数を確認する。
-    parser = argparse.ArgumentParser(prog="python -m DataBase.setup_database", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m DataBase_Sensing.setup_sensing_database", description=__doc__)
     parser.parse_args()
     setup_database()
     print("DBの初期設定が完了しました。")
