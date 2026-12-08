@@ -6,7 +6,7 @@ from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
 from app.models.masters import Worker
-from app.models.transactions import Order, OrderWorker
+from app.models.transactions import DEFAULT_ORDER_PRIORITY, Order, OrderWorker
 from app.services.order_service import sync_order_tasks
 from app.services.order_validation import validate_order_write
 
@@ -32,6 +32,8 @@ def write_order(db: Session, original: Order | None, values: dict[str, Any], use
 
     # 担当リンクの検証を終えてから本体を更新し、部分保存を防ぐ。
     order = original if original is not None else Order(CreatedBy=user)
+    # 優先度を画面で非表示にしている間は、送信値や編集前の値にかかわらず固定する。
+    values["Priority"] = DEFAULT_ORDER_PRIORITY
     for key, value in values.items():
         setattr(order, key, value)
     if original is not None:

@@ -281,7 +281,7 @@ CREATE TABLE [T_Orders] (
 	[CustomerName] NVARCHAR(100) NULL, 
 	[ReleaseAt] DATETIME2(7) NULL, 
 	[DeadLine] DATETIME2(7) NULL, 
-	[ShippingDate] DATETIME2(7) NULL, 
+	[ShippingDate] DATETIME2(7) NOT NULL, 
 	-- 検査成績書の提出納期。設定時は出荷日基準より早い場合に対象工程（校正）以前を1稼働日前へ前倒し計算する。
 	[InspectionReportDeadLine] DATETIME2(7) NULL, 
 	[Priority] INTEGER NOT NULL, 

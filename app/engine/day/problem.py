@@ -63,7 +63,7 @@ class DayOrder:
     name: str
     quantity_scaled: int
     exclude_from_daily_cap: bool = False
-    # 出荷基準日の拡張稼働日インデックス（計画期間外も含む）。Noneは出荷日未指定。
+    # 出荷基準日の拡張稼働日インデックス（計画期間外も含む）。Noneは稼働日展開範囲外など未算出。
     shipping_day_idx: int | None = None
     shipping_date: date | None = None
     # 検査成績書納期の拡張稼働日インデックス（計画期間外も含む）。Noneは未指定。
@@ -162,6 +162,8 @@ class DayProblem:
     resources: dict[int, DayResource] = field(default_factory=dict)
     # オーダー納期遅れ（出荷日−1稼働日超）をHARD制約にするか（FalseはSOFT減点評価）。
     lateness_hard: bool = False
+    # 工程を固める対象とする基準日からの稼働日数範囲（0は無効）。
+    grouping_range_days: int = 0
 
     @property
     def num_days(self) -> int:

@@ -5,6 +5,7 @@
   T_PlanKpis         置換
   T_PlanViolations   置換（納期遅れ、未割付タスク、ルール違反）
 """
+import logging
 import time
 import traceback
 from collections.abc import Callable
@@ -126,18 +127,24 @@ def write_day_evaluation(
 
 
 def _progress_writer(factory: sessionmaker, run_id: int) -> Callable[[dict], None]:
+    # 保存間隔を制限するため、直近に候補を報告した時刻を記録する。
     last = [0.0]
 
     def write(progress: dict) -> None:
-        now = time.monotonic()
-        if now - last[0] < PROGRESS_EVERY_SEC:
-            return
-        last[0] = now
-        with factory() as s:
-            run = s.get(SolverRun, run_id)
-            if run is not None:
-                run.ResultLogJSON = {**(run.ResultLogJSON or {}), **progress}
-                s.commit()
+        # 段階の切替はすぐ通知し、候補の更新だけ保存間隔を制限する。
+        if "phase" not in progress:
+            now = time.monotonic()
+            if now - last[0] < PROGRESS_EVERY_SEC:
+                return
+            last[0] = now
+        try:
+            with factory() as s:
+                run = s.get(SolverRun, run_id)
+                if run is not None:
+                    run.ResultLogJSON = {**(run.ResultLogJSON or {}), **progress}
+                    s.commit()
+        except Exception:
+            logging.getLogger(__name__).exception("計算進捗を保存できませんでした。")
 
     return write
 
@@ -195,6 +202,12 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
             result = solve_day_problem(problem, on_progress=on_progress, should_stop=should_stop)
         else:
             result = solve_problem(problem, on_progress=on_progress, should_stop=should_stop)
+        on_progress({
+            "phase": "FINALIZING",
+            "wallTime": round(result.wall_time, 2),
+            "solutions": result.solutions,
+            "objective": result.objective,
+        })
         save_started = time.perf_counter()
         db.refresh(run)
         feasible = result.status in ("OPTIMAL", "FEASIBLE")
@@ -233,7 +246,7 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
         run.CalculationTimeMs = int(round(result.wall_time * 1000))
         run.PenaltyTotal, run.PenaltyLower = result.objective, result.bound
         result_log = {
-            **(run.ResultLogJSON or {}), "wallTime": round(result.wall_time, 2),
+            **(run.ResultLogJSON or {}), "phase": "FINISHED", "wallTime": round(result.wall_time, 2),
             "objective": result.objective, "bound": result.bound,
             "modelSeconds": round(result.model_seconds, 3),
             "saveSeconds": round(time.perf_counter() - save_started, 3) if saved is not None else None,
@@ -254,7 +267,9 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
         result = None
         run = db.get(SolverRun, run_id)
         run.Status = RUN_STATUS_FAILED
-        run.ResultLogJSON = {**(run.ResultLogJSON or {}), "errorMessage": traceback.format_exc()[-4000:]}
+        run.ResultLogJSON = {
+            **(run.ResultLogJSON or {}), "phase": "FINISHED", "errorMessage": traceback.format_exc()[-4000:],
+        }
     ended_at = jst_now()
     run.EndAt = ended_at
     finished_status = run.Status

@@ -13,7 +13,7 @@ from app.models.transactions import (
 
 
 # 新規登録時にDBが補う値。明示的なnullと未送信を区別する。
-ORDER_DEFAULTS = {"Status": "OPEN", "Priority": 50}
+ORDER_DEFAULTS = {"Status": "OPEN"}
 
 
 # 送信された値と既存値を組み合わせ、保存してよい入力か確認する。
@@ -58,10 +58,6 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
         numeric = Decimal(str(quantity))
         if not numeric.is_finite() or numeric < 0 or numeric >= Decimal("1e15") or numeric != numeric.quantize(Decimal("0.001")):
             raise HTTPException(422, "数量は0以上・15桁以内・小数点以下3桁以内で入力してください。")
-    # 優先度は1を最優先とする整数。
-    priority = value("Priority")
-    if priority is None or not 1 <= priority <= 2147483647:
-        raise HTTPException(422, "優先度は1～2147483647の整数で入力してください。")
     # 更新操作で所属拠点を変え、タスクと設備の所属が食い違うことを防ぐ。
     location_id = value("LocationID")
     if original is not None and location_id != original.LocationID:
@@ -70,10 +66,13 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
     location = db.get(Location, location_id) if location_id is not None else None
     if location is None or location.DeleteFlag:
         raise HTTPException(422, "有効な拠点を指定してください。")
+    # 出荷日時はDB上NOT NULLのため、新規登録・部分更新のどちらでも未指定を許可しない。
+    day_mode = location.LocationTimeUnit == "DAY"
+    if value("ShippingDate") is None:
+        raise HTTPException(422, "出荷日を入力してください。" if day_mode else "出荷日時を入力してください。")
     # 日単位では保存済み時刻に左右されず日付を比較し、既存の日時自体は変更しない。
     release, deadline = value("ReleaseAt"), value("DeadLine")
     if release is not None and deadline is not None:
-        day_mode = location.LocationTimeUnit == "DAY"
         invalid_period = release.date() > deadline.date() if day_mode else release > deadline
         if invalid_period:
             message = "納期は製造開始可能日以降に設定してください。" if day_mode else "納期は製造開始可能日時以降に設定してください。"

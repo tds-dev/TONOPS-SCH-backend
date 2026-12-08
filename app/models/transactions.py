@@ -22,6 +22,9 @@ from app.models.types import DateTime, String, Text
 # SQLite は INTEGER PRIMARY KEY のみ自動採番するため、BIGINT は SQL Server でのみ使う。
 BigId = BigInteger().with_variant(Integer, "sqlite")
 
+# 優先度の既定値。オーダーの新規登録・編集APIではこの値で保存する。
+DEFAULT_ORDER_PRIORITY = 50
+
 # オーダーの進捗状態。完了・取消は計算対象から除外する。
 ORDER_STATUSES = ["OPEN", "PLANNED", "IN_PROGRESS", "DONE", "CANCELLED"]
 TASK_STATUSES = ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELLED"]
@@ -71,12 +74,12 @@ class Order(AuditMixin, SoftDeleteMixin, Base):
     Quantity = Column(Numeric(18, 3), nullable=True)
     CustomerName = Column(String(100), nullable=True)
     ReleaseAt = Column(DateTime, nullable=True)
-    # 計算で使う納期と、任意入力の出荷日時・検査成績書納期。日時は日本時間で保存する。
+    # 計算で使う納期・必須の出荷日時・検査成績書納期。日時は日本時間で保存する。
     DeadLine = Column(DateTime, nullable=True)
-    ShippingDate = Column(DateTime, nullable=True)
+    ShippingDate = Column(DateTime, nullable=False)
     # 検査成績書の提出納期。日単位計算で対象工程（校正など）の1稼働日前期限・前倒しに使用。
     InspectionReportDeadLine = Column(DateTime, nullable=True)
-    Priority = Column(Integer, nullable=False, default=50)  # 1 = 最優先
+    Priority = Column(Integer, nullable=False, default=DEFAULT_ORDER_PRIORITY)  # 1 = 最優先
     Status = Column(String(20), nullable=False, default="OPEN")
     Remarks = Column(String(500), nullable=True)
 

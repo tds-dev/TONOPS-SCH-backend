@@ -3,6 +3,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Event, Thread
+from time import time
 
 from ortools.sat.python import cp_model
 
@@ -39,7 +40,7 @@ def priority_factor(priority: int) -> int:
     return 10 + (100 - p) * 10 // 25
 
 
-# 新しい解が見つかったときだけ、件数・評価値・経過時間を通知する。
+# 探索開始と、候補が見つかった時点の件数・評価値・経過時間を通知する。
 class _Progress(cp_model.CpSolverSolutionCallback):
     # 通知先と、これまでに見つかった解の件数を保持する。
     def __init__(self, on_progress: Callable[[dict], None] | None):
@@ -53,17 +54,21 @@ class _Progress(cp_model.CpSolverSolutionCallback):
         elapsed = self.WallTime()
         if self.first_solution_seconds is None:
             self.first_solution_seconds = elapsed
+        self.report({
+            "solutions": self.count,
+            "objective": self.ObjectiveValue(),
+            "bound": self.BestObjectiveBound(),
+            "wallTime": round(elapsed, 2),
+            "firstSolutionSeconds": round(self.first_solution_seconds, 3),
+        })
+
+    def report(self, values: dict) -> None:
+        """進捗を通知する。通知に失敗しても探索を続ける。"""
         if self.on_progress:
             try:
-                self.on_progress({
-                    "solutions": self.count,
-                    "objective": self.ObjectiveValue(),
-                    "bound": self.BestObjectiveBound(),
-                    "wallTime": round(elapsed, 2),
-                    "firstSolutionSeconds": round(self.first_solution_seconds, 3),
-                })
-            except Exception:  # 進捗報告の失敗で計算を止めてはならない
-                pass
+                self.on_progress(values)
+            except Exception:
+                logging.getLogger(__name__).exception("計算進捗を通知できませんでした。")
 
 
 # 計算が終わるまで中止要求を確認し、要求を受けたら停止処理を呼ぶ。
@@ -109,6 +114,7 @@ def solve_model(
     if watcher:
         watcher.start()
     progress = _Progress(on_progress)
+    progress.report({"phase": "SEARCHING", "searchStartedAtEpochSeconds": time()})
     try:
         status = solver.Solve(model, progress)
     finally:

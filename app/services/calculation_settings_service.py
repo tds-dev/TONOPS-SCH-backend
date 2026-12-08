@@ -17,6 +17,7 @@ WEIGHT_COLUMNS = (
     "EarlyShift",
     "WorkerPriority",
     "Stability",
+    "Grouping",
 )
 
 
@@ -30,6 +31,7 @@ def save_calculation_setting(
         "CalculationSettingName": None,
         "TimeUnit": "DAY",
         "DeadLineConstraintType": "SOFT",
+        "GroupingRangeDays": 0,
         **{col: None for col in WEIGHT_COLUMNS},
     }
     current = {
@@ -61,6 +63,15 @@ def save_calculation_setting(
         values["DeadLineConstraintType"] = "SOFT"
     if current["DeadLineConstraintType"] not in DEADLINE_CONSTRAINT_TYPES:
         raise HTTPException(422, "納期遅れの制約区分はHARDまたはSOFTを指定してください。")
+    # 工程を固める対象範囲はNULL不可（未送信の新規登録時は0で補完する）。
+    if original is None and "GroupingRangeDays" not in values:
+        values["GroupingRangeDays"] = 0
+    grouping_range_days = current["GroupingRangeDays"]
+    if type(grouping_range_days) is not int or not 0 <= grouping_range_days <= 2147483647:
+        raise HTTPException(422, "まとめ対象範囲（稼働日）は0～2147483647の整数で指定してください。")
+    # 分単位計算ではまとめ機能を使用しないため、常に0へ揃える。
+    if current["TimeUnit"] != "DAY":
+        values["GroupingRangeDays"] = 0
     # 各重みカラムはNULL（未指定）または0～2147483647の整数のみ許可する。
     for col in WEIGHT_COLUMNS:
         weight = current[col]

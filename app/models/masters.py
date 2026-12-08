@@ -177,6 +177,8 @@ class CalculationSetting(AuditMixin, Base):
         CheckConstraint("EarlyShift IS NULL OR EarlyShift >= 0", name="EarlyShift"),
         CheckConstraint("WorkerPriority IS NULL OR WorkerPriority >= 0", name="WorkerPriority"),
         CheckConstraint("Stability IS NULL OR Stability >= 0", name="Stability"),
+        CheckConstraint("Grouping IS NULL OR Grouping >= 0", name="Grouping"),
+        CheckConstraint("GroupingRangeDays >= 0", name="GroupingRangeDays"),
     )
     # 計算設定の識別番号。計画からの参照にも使う。
     CalculationSettingID = Column(Integer, primary_key=True, autoincrement=True)
@@ -195,6 +197,10 @@ class CalculationSetting(AuditMixin, Base):
     EarlyShift = Column(Integer, nullable=True)
     WorkerPriority = Column(Integer, nullable=True)
     Stability = Column(Integer, nullable=True)
+    # 同じ製品・同じリソースの工程区分を固める評価の重み。NULLは標準値、0は評価しない。
+    Grouping = Column(Integer, nullable=True)
+    # 工程を固める対象とする稼働日数範囲（基準日から何稼働日先までをまとめるか）。0は無効。
+    GroupingRangeDays = Column(Integer, nullable=False, default=0, server_default=text("0"))
 
     # NULL以外の重みカラムを計算エンジン参照用の辞書へ変換する。
     def weights_dict(self) -> dict[str, int]:
@@ -206,6 +212,7 @@ class CalculationSetting(AuditMixin, Base):
             "early_shift": self.EarlyShift,
             "worker_priority": self.WorkerPriority,
             "stability": self.Stability,
+            "grouping": self.Grouping,
         }
         return {key: int(value) for key, value in mapping.items() if value is not None}
 

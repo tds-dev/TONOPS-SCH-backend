@@ -33,6 +33,8 @@ DAY_DEFAULT_WEIGHTS = {
     "lateness": 1_000_000,
     # 検査成績書納期・タスク完了期限超過
     "task_deadline": 1_000_000,
+    # 同じ製品・同じリソースの工程区分を固める重み（GroupingRangeDays > 0 のときのみ適用）
+    "grouping": 5_000,
     # 標準作業日からの後ろ倒しの重み
     "late_shift": 300,
     # 標準作業日からの前倒しの重み
@@ -71,6 +73,8 @@ class _DayBuildContext:
     notes: list[str] = field(default_factory=list)
     # 下限と別名設定を適用した、目的関数の基礎重み。
     objective_weights: dict[str, int] = field(default_factory=dict)
+    # 非ロックタスクごとの「稼働日 d を占有しているか」を表すブール変数のキャッシュ。
+    day_active_cache: dict[int, dict[int, Any]] = field(default_factory=dict)
 
     def add_penalty(self, expr: Any, coefficient: int) -> None:
         if coefficient:
@@ -551,6 +555,36 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
         m.Add(sum(qty * x for x, qty in terms) <= res_cap - locked).OnlyEnforceIf(used_res)
 
 
+# 非ロックタスクが各稼働日 d に占有しているかを表すブール変数（稼働日 -> BoolVar）をキャッシュ付きで返す。
+def _task_day_active_vars(ctx: _DayBuildContext, tv: _DayTaskVars) -> dict[int, Any]:
+    task = tv.task
+    cached = ctx.day_active_cache.get(task.id)
+    if cached is not None:
+        return cached
+    m, num_days = ctx.model, ctx.problem.num_days
+    day_slots: dict[int, list[Any]] = defaultdict(list)
+    if tv.slot_vars:
+        for (_wid, start_d), x in tv.slot_vars.items():
+            for d in range(start_d, start_d + task.duration_days):
+                if 0 <= d < num_days:
+                    day_slots[d].append(x)
+    else:
+        for start_d, dv in tv.day_vars.items():
+            for d in range(start_d, start_d + task.duration_days):
+                if 0 <= d < num_days:
+                    day_slots[d].append(dv)
+    active_by_day: dict[int, Any] = {}
+    for d, xs in day_slots.items():
+        if len(xs) == 1:
+            active_by_day[d] = xs[0]
+        else:
+            day_act = m.NewBoolVar(f"dda_{task.id}_{d}")
+            m.Add(day_act == sum(xs))
+            active_by_day[d] = day_act
+    ctx.day_active_cache[task.id] = active_by_day
+    return active_by_day
+
+
 # リソース×稼働日ごとの1日稼働上限数量（DailyCapacityQuantity）制約を追加する（工程区分先頭工程のみカウント、部品分譲除外）。
 def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
     m, p = ctx.model, ctx.problem
@@ -586,25 +620,8 @@ def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
         if not bounded_rids:
             continue
 
-        # タスクが各稼働日 d に占有しているかを1つのブール変数へまとめる（slot_vars / day_vars 両対応）。
-        day_slots: dict[int, list[Any]] = defaultdict(list)
-        if tv.slot_vars:
-            for (_wid, start_d), x in tv.slot_vars.items():
-                for d in range(start_d, start_d + task.duration_days):
-                    if 0 <= d < p.num_days:
-                        day_slots[d].append(x)
-        else:
-            for start_d, dv in tv.day_vars.items():
-                for d in range(start_d, start_d + task.duration_days):
-                    if 0 <= d < p.num_days:
-                        day_slots[d].append(dv)
-
-        for d, xs in day_slots.items():
-            if len(xs) == 1:
-                day_act = xs[0]
-            else:
-                day_act = m.NewBoolVar(f"dda_{task.id}_{d}")
-                m.Add(day_act == sum(xs))
+        # タスクが各稼働日 d に占有しているかを表すブール変数を取得する（slot_vars / day_vars 両対応）。
+        for d, day_act in _task_day_active_vars(ctx, tv).items():
             for rid in bounded_rids:
                 rv = tv.resource_vars[rid]
                 # リソース選択（rv）と稼働日占有（day_act）の論理積を線形制約で表現する。
@@ -623,6 +640,196 @@ def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
         m.Add(sum(qty * u for u, qty in terms) <= remaining)
 
 
+@dataclass
+class _GroupingUnit:
+    """まとめ対象の評価単位（1オーダー×1工程区分）。"""
+
+    order_id: int
+    pg_key: tuple[Any, ...]
+    product_id: int | None
+    base_day: int
+    tvs: list[_DayTaskVars]
+    res_tvs: list[_DayTaskVars]
+    candidate_rids: set[int]
+    has_resource: bool
+
+
+# 基準日（標準作業日）の昇順に並べ、先頭オーダーの基準日から range_days 稼働日先以内ごとにウィンドウ分割する。
+def _partition_grouping_windows(units: list[_GroupingUnit], range_days: int) -> list[list[_GroupingUnit]]:
+    ordered = sorted(units, key=lambda u: (u.base_day, u.order_id))
+    windows: list[list[_GroupingUnit]] = []
+    cur_window: list[_GroupingUnit] = []
+    window_start: int | None = None
+    for unit in ordered:
+        if window_start is None or unit.base_day > window_start + range_days:
+            if len({u.order_id for u in cur_window}) >= 2:
+                windows.append(cur_window)
+            cur_window = [unit]
+            window_start = unit.base_day
+        else:
+            cur_window.append(unit)
+    if len({u.order_id for u in cur_window}) >= 2:
+        windows.append(cur_window)
+    return windows
+
+
+# 稼働日ごとの活動フラグ（True＝ロック固定稼働 / BoolVar＝可変稼働）から立ち上げ回数を数えて目的関数へ加算する。
+def _add_run_start_penalties(
+    ctx: _DayBuildContext,
+    tag: str,
+    day_activity: dict[int, Any],
+    weight: int,
+) -> None:
+    if not weight or not day_activity:
+        return
+    m = ctx.model
+    for d in sorted(day_activity):
+        cur = day_activity[d]
+        prev = day_activity.get(d - 1)
+        # 前稼働日にこのバケットの稼働があり得ない場合は、当日の稼働そのものが立ち上げになる。
+        if prev is None:
+            if cur is not True:
+                ctx.add_penalty(cur, weight)
+            continue
+        # 前稼働日がロック固定で稼働確定なら、当日は連続扱いとなり立ち上げは起きない。
+        if prev is True:
+            continue
+        # 当日がロック固定で稼働確定なら、前稼働日が非稼働のときだけ立ち上げになる。
+        if cur is True:
+            ctx.add_penalty(1 - prev, weight)
+            continue
+        # 前日0・当日1のときだけ1以上になる立ち上げ変数を作り、飛び飛びの実施を抑える。
+        sr = m.NewBoolVar(f"dgs_{tag}_{d}")
+        m.Add(sr >= cur - prev)
+        ctx.add_penalty(sr, weight)
+
+
+# 同じ製品または同じリソースを利用する工程区分を、基準日から指定稼働日範囲内で固めるペナルティを追加する。
+def _add_grouping_penalties(ctx: _DayBuildContext, grouping_w: int) -> None:
+    m, p = ctx.model, ctx.problem
+    range_days = p.grouping_range_days
+    if range_days <= 0 or grouping_w <= 0:
+        return
+
+    # 同一オーダー×同一工程区分ごとにまとめ単位を組み立てる。
+    by_order_group: dict[tuple[Any, ...], list[_DayTaskVars]] = defaultdict(list)
+    for tv in ctx.task_vars.values():
+        by_order_group[_group_key(tv.task)].append(tv)
+
+    by_res_axis: dict[tuple[tuple[Any, ...], int], list[_GroupingUnit]] = defaultdict(list)
+    by_prod_axis: dict[tuple[tuple[Any, ...], int], list[_GroupingUnit]] = defaultdict(list)
+
+    for tvs in by_order_group.values():
+        first_task = tvs[0].task
+        order = p.orders.get(first_task.order_id)
+        if order is None:
+            continue
+        # 工程区分の基準日は、区分内で最も早い標準作業日（計画開始前は0に丸める）を使う。
+        std_days = [tv.task.standard_day_idx for tv in tvs if tv.task.standard_day_idx is not None]
+        if not std_days:
+            continue
+        base_day = max(0, min(std_days))
+
+        if first_task.process_group_id is not None:
+            pg_key: tuple[Any, ...] = ("pg", first_task.process_group_id)
+        elif first_task.product_process_id is not None:
+            pg_key = ("pp", first_task.product_process_id)
+        else:
+            continue
+
+        res_tvs = [tv for tv in tvs if tv.task.requires_resource]
+        candidate_rids: set[int] = set()
+        for tv in res_tvs:
+            if tv.task.lock is not None:
+                if tv.task.lock.resource_id is not None:
+                    candidate_rids.add(tv.task.lock.resource_id)
+            else:
+                candidate_rids.update(tv.resource_vars.keys())
+        has_resource = bool(res_tvs and candidate_rids)
+
+        unit = _GroupingUnit(
+            order_id=order.id,
+            pg_key=pg_key,
+            product_id=order.product_id,
+            base_day=base_day,
+            tvs=tvs,
+            res_tvs=res_tvs,
+            candidate_rids=candidate_rids,
+            has_resource=has_resource,
+        )
+        # リソースを使う工程区分は、候補リソースごとに「同じリソースを使う工程区分」軸へ登録する。
+        if has_resource:
+            for rid in sorted(candidate_rids):
+                by_res_axis[(pg_key, rid)].append(unit)
+        # 製品が紐づく工程区分は、リソース有無にかかわらず「同じ製品」軸へ登録する。
+        if order.product_id is not None:
+            by_prod_axis[(pg_key, order.product_id)].append(unit)
+
+    # 軸1：同じ工程区分 × 同じリソース（製品が異なっていても固める）。
+    res_bucket_seq = 0
+    for (_pg_key, rid), units in by_res_axis.items():
+        for window in _partition_grouping_windows(units, range_days):
+            res_bucket_seq += 1
+            locked_days: set[int] = set()
+            day_terms: dict[int, list[tuple[Any, Any]]] = defaultdict(list)
+            for unit in window:
+                for tv in unit.res_tvs:
+                    if tv.task.lock is not None:
+                        if tv.task.lock.resource_id == rid:
+                            for d in range(tv.task.lock.start_day, tv.task.lock.end_day + 1):
+                                if 0 <= d < p.num_days:
+                                    locked_days.add(d)
+                        continue
+                    rv = tv.resource_vars.get(rid)
+                    if rv is None:
+                        continue
+                    for d, day_act in _task_day_active_vars(ctx, tv).items():
+                        day_terms[d].append((day_act, rv))
+
+            day_activity: dict[int, Any] = {}
+            for d in sorted(locked_days | set(day_terms.keys())):
+                if d in locked_days:
+                    day_activity[d] = True
+                    continue
+                act = m.NewBoolVar(f"dga_r_{res_bucket_seq}_{d}")
+                for day_act, rv in day_terms[d]:
+                    # タスク稼働(day_act)かつリソース選択(rv)のときだけ act == 1 を強制する。
+                    m.Add(act >= day_act + rv - 1)
+                day_activity[d] = act
+            _add_run_start_penalties(ctx, f"r_{res_bucket_seq}", day_activity, grouping_w)
+
+    # 軸2：同じ工程区分 × 同じ製品（リソースなしは主重み、リソースありは同リソース内の連続化補助重み）。
+    prod_bucket_seq = 0
+    for (_pg_key, _prod_id), units in by_prod_axis.items():
+        for window in _partition_grouping_windows(units, range_days):
+            prod_bucket_seq += 1
+            locked_days = set()
+            prod_day_terms: dict[int, list[Any]] = defaultdict(list)
+            for unit in window:
+                for tv in unit.tvs:
+                    if tv.task.lock is not None:
+                        for d in range(tv.task.lock.start_day, tv.task.lock.end_day + 1):
+                            if 0 <= d < p.num_days:
+                                locked_days.add(d)
+                        continue
+                    for d, day_act in _task_day_active_vars(ctx, tv).items():
+                        prod_day_terms[d].append(day_act)
+
+            day_activity = {}
+            for d in sorted(locked_days | set(prod_day_terms.keys())):
+                if d in locked_days:
+                    day_activity[d] = True
+                    continue
+                act = m.NewBoolVar(f"dga_p_{prod_bucket_seq}_{d}")
+                for day_act in prod_day_terms[d]:
+                    m.Add(act >= day_act)
+                day_activity[d] = act
+            # リソース必須区分では軸1と合算されるため補助重み（半分）にし、同じ製品かつ同じリソースを最優先にする。
+            has_res_unit = any(u.has_resource for u in window)
+            prod_w = max(1, grouping_w // 2) if has_res_unit else grouping_w
+            _add_run_start_penalties(ctx, f"p_{prod_bucket_seq}", day_activity, prod_w)
+
+
 # 未割付・出荷日超過・標準日からのずれ（前倒し優先）・安定性の目的関数を組み立てる。
 def _add_objective(ctx: _DayBuildContext) -> None:
     m, p = ctx.model, ctx.problem
@@ -636,12 +843,14 @@ def _add_objective(ctx: _DayBuildContext) -> None:
     unsched_w = ctx.weight("unscheduled")
     late_w = 0 if p.lateness_hard else ctx.weight("lateness")
     task_deadline_w = ctx.weight("task_deadline")
+    grouping_w = ctx.weight("grouping") if p.grouping_range_days > 0 else 0
     late_shift_w = ctx.weight("late_shift")
     early_shift_w = ctx.weight("early_shift")
     worker_priority_w = ctx.weight("worker_priority")
     stab_w = ctx.weight("stability")
     ctx.objective_weights = {
         "unscheduled": unsched_w, "lateness": late_w, "task_deadline": task_deadline_w,
+        "grouping": grouping_w,
         "late_shift": late_shift_w, "early_shift": early_shift_w,
         "worker_priority": worker_priority_w, "stability": stab_w,
     }
@@ -718,6 +927,9 @@ def _add_objective(ctx: _DayBuildContext) -> None:
                 r_var = tv.resource_vars.get(task.hint.resource_id)
                 if r_var is not None:
                     ctx.add_penalty(1 - r_var, stab_w * 20)
+
+    # 同じ製品・同じリソースを利用する工程区分を基準日から指定稼働日範囲内で固める評価を追加する。
+    _add_grouping_penalties(ctx, grouping_w)
 
     if ctx.objective:
         m.Minimize(sum(coef * expr for expr, coef in ctx.objective))

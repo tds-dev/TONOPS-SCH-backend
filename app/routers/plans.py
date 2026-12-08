@@ -183,19 +183,35 @@ def list_runs(plan_id: int, db: Session = Depends(get_db)):
     return db.scalars(select(SolverRun).where(SolverRun.PlanID == plan_id).order_by(SolverRun.RunID.desc())).all()
 
 
-# 指定した計算実行の情報を返す。
-@router.get("/solver-runs/{run_id}", response_model=RunRead)
-def get_run(run_id: int, db: Session = Depends(get_db)):
+# 実行履歴から、指定された計算を取得する。
+def _run_or_404(db: Session, run_id: int) -> SolverRun:
     run = db.get(SolverRun, run_id)
     if run is None:
         raise HTTPException(404, f"Solver run {run_id} not found")
     return run
 
 
+def _run_read_with_progress(run: SolverRun):
+    """画面への応答にだけ探索経過秒を加え、秒ごとのDB更新を避ける。"""
+    payload = RunRead.model_validate(run)
+    progress = run.ResultLogJSON or {}
+    search_started = progress.get("searchStartedAtEpochSeconds")
+    if run.Status == RUN_STATUS_RUNNING and progress.get("phase") == "SEARCHING" and search_started is not None:
+        elapsed = max(0.0, time.time() - search_started, progress.get("wallTime") or 0.0)
+        payload.ResultLogJSON = {**progress, "searchElapsedSeconds": round(elapsed, 1)}
+    return payload
+
+
+@router.get("/solver-runs/{run_id}", response_model=RunRead)
+def get_run(run_id: int, db: Session = Depends(get_db)):
+    """指定した計算実行を、取得時点の探索経過秒とともに返す。"""
+    return _run_read_with_progress(_run_or_404(db, run_id))
+
+
 @router.post("/solver-runs/{run_id}/cancel", response_model=RunRead)
 def cancel_run(run_id: int, db: Session = Depends(get_db)):
     """計算中の実行を中止状態にし、数秒以内に停止してそれまでの最良解を残す。"""
-    run = get_run(run_id, db)
+    run = _run_or_404(db, run_id)
     if run.Status == RUN_STATUS_RUNNING:
         run.Status = RUN_STATUS_CANCELLED
         db.commit()
@@ -290,7 +306,7 @@ def run_events(run_id: int):
                 if run is None:
                     yield 'event: error\ndata: {"message": "not found"}\n\n'
                     return
-                payload = RunRead.model_validate(run).model_dump_json(by_alias=True)
+                payload = _run_read_with_progress(run).model_dump_json(by_alias=True)
                 done = run.Status in (RUN_STATUS_SUCCEEDED, RUN_STATUS_FAILED, RUN_STATUS_CANCELLED)
             if payload != last:
                 yield f"data: {payload}\n\n"

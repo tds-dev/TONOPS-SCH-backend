@@ -220,11 +220,13 @@ def seed_demo(db: Session, now: datetime | None = None) -> dict[str, int]:
     ]:
         # 数量の「個」はデモの表示名に含める。分類属性はオーダーへ保存しない。
         product = products[name]
+        # 出荷日時はNOT NULLのため、デモデータでは納期と同じ日時を設定する。
+        due_at = start + timedelta(hours=due_h)
         order = t.Order(
             LocationID=location.LocationID, WBSNumber=no, OrderName=f"{product.ProductName} {qty}個（{customer}向け）",
             worker_links=[t.OrderWorker(WorkerID=worker_id) for worker_id in order_workers.get(no, [])],
             ProductID=product.ProductID, Quantity=qty, CustomerName=customer, ReleaseAt=start,
-            DeadLine=start + timedelta(hours=due_h), Priority=prio, Status="OPEN", CreatedBy=USER,
+            DeadLine=due_at, ShippingDate=due_at, Priority=prio, Status="OPEN", CreatedBy=USER,
         )
         db.add(order)
         orders.append(order)

@@ -237,7 +237,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             continue
         dorder = problem.orders[task.order_id]
         raw_order = order_rows.get(dorder.id)
-        ship_or_due = (raw_order.ShippingDate or raw_order.DeadLine) if raw_order else None
+        ship_at = raw_order.ShippingDate if raw_order else None
         unscheduled.append({
             "taskId": task.id,
             "orderId": task.order_id,
@@ -246,7 +246,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "durations": {str(wid): task.duration_days for wid in task.eligible_worker_ids},
             "requiresResource": task.requires_resource,
             "eligibleResourceIds": task.eligible_resource_ids,
-            "deadLine": _local(ship_or_due, tz) if ship_or_due else None,
+            "deadLine": _local(ship_at, tz) if ship_at else None,
             "colorValue": str(dorder.product_id) if dorder.product_id is not None else dorder.no,
         })
 

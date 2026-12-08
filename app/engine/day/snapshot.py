@@ -2,7 +2,7 @@
 from datetime import date, datetime, time, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import false, func, or_, select
+from sqlalchemy import false, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -230,12 +230,11 @@ def build_day_problem(
             "applied": reference_start is not None and reference_end is not None,
         }
     if reference_start is not None and reference_end is not None:
-        # 両端を指定したとき、出荷日を優先し、空欄なら納期で絞る。
-        shipping_at = func.coalesce(Order.ShippingDate, Order.DeadLine)
-        order_filter += (shipping_at >= datetime.combine(reference_start, time.min),)
+        # 両端を指定したとき、出荷日が指定範囲にあるオーダーだけを対象にする。
+        order_filter += (Order.ShippingDate >= datetime.combine(reference_start, time.min),)
         # 翌日の開始より前として、終了日内のすべての時刻を含める。
         if reference_end < date.max:
-            order_filter += (shipping_at < datetime.combine(reference_end + timedelta(days=1), time.min),)
+            order_filter += (Order.ShippingDate < datetime.combine(reference_end + timedelta(days=1), time.min),)
     order_rows = db.scalars(select(Order).where(*order_filter)).all()
     product_ids = {o.ProductID for o in order_rows if o.ProductID is not None}
     products: dict[int, Product] = {}
@@ -256,9 +255,8 @@ def build_day_problem(
     order_release_idx: dict[int, int] = {}
     for o in order_rows:
         prod = products.get(o.ProductID) if o.ProductID is not None else None
-        # 出荷日を優先し、未指定時は納期を出荷基準日として使う。
-        ship_dt = o.ShippingDate or o.DeadLine
-        ship_date = ship_dt.date() if ship_dt else None
+        # 必須の出荷日を出荷基準日として使う。
+        ship_date = o.ShippingDate.date() if o.ShippingDate is not None else None
         ship_idx = _floor_working_idx(ship_date, ext_dates, date_to_ext) if ship_date else None
         # 検査成績書納期（任意）を拡張稼働日インデックスへ変換する（非稼働日は直前稼働日へ丸め）。
         rep_date = o.InspectionReportDeadLine.date() if o.InspectionReportDeadLine else None
@@ -606,4 +604,5 @@ def build_day_problem(
         buffer_end_date=buf_last,
         resources=resources,
         lateness_hard=bool(setting and setting.DeadLineConstraintType == "HARD"),
+        grouping_range_days=max(0, int(setting.GroupingRangeDays or 0)) if setting else 0,
     )
