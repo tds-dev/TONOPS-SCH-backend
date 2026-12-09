@@ -161,15 +161,22 @@ class ProductSwitchRule(AuditMixin, Base):
 
 # 納期遅れ制約の種別（HARD＝必須、SOFT＝優先）。
 DEADLINE_CONSTRAINT_TYPES = ("HARD", "SOFT")
+# 計算設定マスタで指定できる計算時間上限（分）の最小・最大値。
+MIN_CALCULATION_TIME_MINUTES = 1
+MAX_CALCULATION_TIME_MINUTES = 10
 
 
 class CalculationSetting(AuditMixin, Base):
-    """計算設定マスタ。計算で優先する条件の重みと納期制約区分を保持する。"""
+    """計算設定マスタ。計算時間上限・納期制約区分・優先条件の重みを保持する。"""
 
     __tablename__ = "M_CalculationSettings"
     __table_args__ = (
         CheckConstraint(in_check("TimeUnit", TIME_UNITS), name="TimeUnit"),
         CheckConstraint(in_check("DeadLineConstraintType", DEADLINE_CONSTRAINT_TYPES), name="DeadLineConstraintType"),
+        CheckConstraint(
+            f"CalculationTime BETWEEN {MIN_CALCULATION_TIME_MINUTES} AND {MAX_CALCULATION_TIME_MINUTES}",
+            name="CalculationTime",
+        ),
         CheckConstraint("Unscheduled IS NULL OR Unscheduled >= 0", name="Unscheduled"),
         CheckConstraint("DeadLine IS NULL OR DeadLine >= 0", name="DeadLine"),
         CheckConstraint("IsInspectionReportDeadline IS NULL OR IsInspectionReportDeadline >= 0", name="IsInspectionReportDeadline"),
@@ -189,6 +196,8 @@ class CalculationSetting(AuditMixin, Base):
     TimeUnit = Column(String(10), nullable=False, default="DAY")
     # オーダー納期遅れの制約区分（HARD＝遅れる配置を禁止、SOFT＝重みで減点評価）。
     DeadLineConstraintType = Column(String(10), nullable=False, default="SOFT", server_default=text("'SOFT'"))
+    # ソルバーの探索時間上限（分）。1～10分の範囲で指定し、既定は1分。
+    CalculationTime = Column(Integer, nullable=False, default=1, server_default=text("1"))
     # 評価の重み。NULLは未指定（計算エンジンの標準値を使用）、0は評価しない。
     Unscheduled = Column(Integer, nullable=True)
     DeadLine = Column(Integer, nullable=True)
@@ -201,6 +210,11 @@ class CalculationSetting(AuditMixin, Base):
     Grouping = Column(Integer, nullable=True)
     # 工程を固める対象とする稼働日数範囲（基準日から何稼働日先までをまとめるか）。0は無効。
     GroupingRangeDays = Column(Integer, nullable=False, default=0, server_default=text("0"))
+
+    # 設定された計算時間上限（分）をソルバー用の秒数へ変換する。
+    def time_limit_seconds(self) -> float:
+        minutes = max(MIN_CALCULATION_TIME_MINUTES, int(self.CalculationTime or MIN_CALCULATION_TIME_MINUTES))
+        return float(minutes * 60)
 
     # NULL以外の重みカラムを計算エンジン参照用の辞書へ変換する。
     def weights_dict(self) -> dict[str, int]:

@@ -95,6 +95,8 @@ CREATE TABLE [M_CalculationSettings] (
 	[CalculationSettingName] NVARCHAR(100) NOT NULL, 
 	[TimeUnit] NVARCHAR(10) NOT NULL, 
 	[DeadLineConstraintType] NVARCHAR(10) NOT NULL DEFAULT 'SOFT', 
+	-- ソルバーの計算時間上限（分）。1～10分の範囲で指定し、既定は1分。
+	[CalculationTime] INTEGER NOT NULL DEFAULT 1, 
 	[Unscheduled] INTEGER NULL, 
 	[DeadLine] INTEGER NULL, 
 	[IsInspectionReportDeadline] INTEGER NULL, 
@@ -102,6 +104,9 @@ CREATE TABLE [M_CalculationSettings] (
 	[EarlyShift] INTEGER NULL, 
 	[WorkerPriority] INTEGER NULL, 
 	[Stability] INTEGER NULL, 
+	-- 日単位計算で同じ製品・同じリソースの工程区分を固める重み（NULLは標準値、0は評価しない）と対象稼働日数範囲（0は無効）。
+	[Grouping] INTEGER NULL, 
+	[GroupingRangeDays] INTEGER NOT NULL DEFAULT 0, 
 	[CreatedAt] DATETIME2(7) NOT NULL, 
 	[CreatedBy] NVARCHAR(254) NULL, 
 	[UpdatedAt] DATETIME2(7) NULL, 
@@ -109,6 +114,7 @@ CREATE TABLE [M_CalculationSettings] (
 	CONSTRAINT [PK_M_CalculationSettings] PRIMARY KEY ([CalculationSettingID]), 
 	CONSTRAINT [CK_M_CalculationSettings_TimeUnit] CHECK (TimeUnit IN ('MINUTE','DAY')), 
 	CONSTRAINT [CK_M_CalculationSettings_DeadLineConstraintType] CHECK (DeadLineConstraintType IN ('HARD','SOFT')), 
+	CONSTRAINT [CK_M_CalculationSettings_CalculationTime] CHECK (CalculationTime BETWEEN 1 AND 10), 
 	CONSTRAINT [CK_M_CalculationSettings_Unscheduled] CHECK (Unscheduled IS NULL OR Unscheduled >= 0), 
 	CONSTRAINT [CK_M_CalculationSettings_DeadLine] CHECK (DeadLine IS NULL OR DeadLine >= 0), 
 	CONSTRAINT [CK_M_CalculationSettings_IsInspectionReportDeadline] CHECK (IsInspectionReportDeadline IS NULL OR IsInspectionReportDeadline >= 0), 
@@ -116,6 +122,8 @@ CREATE TABLE [M_CalculationSettings] (
 	CONSTRAINT [CK_M_CalculationSettings_EarlyShift] CHECK (EarlyShift IS NULL OR EarlyShift >= 0), 
 	CONSTRAINT [CK_M_CalculationSettings_WorkerPriority] CHECK (WorkerPriority IS NULL OR WorkerPriority >= 0), 
 	CONSTRAINT [CK_M_CalculationSettings_Stability] CHECK (Stability IS NULL OR Stability >= 0), 
+	CONSTRAINT [CK_M_CalculationSettings_Grouping] CHECK (Grouping IS NULL OR Grouping >= 0), 
+	CONSTRAINT [CK_M_CalculationSettings_GroupingRangeDays] CHECK (GroupingRangeDays >= 0), 
 	CONSTRAINT [FK_M_CalculationSettings_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
 );
 GO

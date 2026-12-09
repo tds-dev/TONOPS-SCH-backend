@@ -87,12 +87,19 @@ def solve_model(
     workers: int,
     on_progress: Callable[[dict], None] | None,
     should_stop: Callable[[], bool] | None,
+    max_time_seconds: float | None = None,
 ) -> tuple[cp_model.CpSolver, SolveResult]:
     """共通の探索上限・許容差を適用し、割付を取り出す前に終了理由と探索情報をまとめる。"""
     settings = get_settings()
+    # 計算設定マスタの探索時間上限（秒）が指定されていれば優先し、未指定時のみ環境設定の既定値を使う。
+    time_limit = (
+        float(max_time_seconds)
+        if max_time_seconds is not None and max_time_seconds > 0
+        else settings.solver_max_time_seconds
+    )
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = workers
-    solver.parameters.max_time_in_seconds = settings.solver_max_time_seconds
+    solver.parameters.max_time_in_seconds = time_limit
     solver.parameters.relative_gap_limit = settings.solver_relative_gap_limit
     result = SolveResult("UNKNOWN", None, None, 0.0, [], [], search_workers=workers)
     if should_stop and should_stop():
@@ -144,7 +151,7 @@ def solve_model(
         result.stop_reason = result.status
     else:
         # CP-SATの上限判定と報告時間には小さな計測差が生じるため、上限付近の終了を時間切れとして扱う。
-        tolerance = min(0.05, settings.solver_max_time_seconds * 0.02)
-        if result.wall_time >= settings.solver_max_time_seconds - tolerance:
+        tolerance = min(0.05, time_limit * 0.02)
+        if result.wall_time >= time_limit - tolerance:
             result.stop_reason = "TIME_LIMIT"
     return solver, result

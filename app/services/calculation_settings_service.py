@@ -5,7 +5,14 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.masters import CalculationSetting, DEADLINE_CONSTRAINT_TYPES, Location, TIME_UNITS
+from app.models.masters import (
+    CalculationSetting,
+    DEADLINE_CONSTRAINT_TYPES,
+    Location,
+    MAX_CALCULATION_TIME_MINUTES,
+    MIN_CALCULATION_TIME_MINUTES,
+    TIME_UNITS,
+)
 
 
 # 計算設定マスタで検証対象とする評価の重みカラム一覧。
@@ -31,6 +38,7 @@ def save_calculation_setting(
         "CalculationSettingName": None,
         "TimeUnit": "DAY",
         "DeadLineConstraintType": "SOFT",
+        "CalculationTime": MIN_CALCULATION_TIME_MINUTES,
         "GroupingRangeDays": 0,
         **{col: None for col in WEIGHT_COLUMNS},
     }
@@ -63,6 +71,18 @@ def save_calculation_setting(
         values["DeadLineConstraintType"] = "SOFT"
     if current["DeadLineConstraintType"] not in DEADLINE_CONSTRAINT_TYPES:
         raise HTTPException(422, "納期遅れの制約区分はHARDまたはSOFTを指定してください。")
+    # 計算時間上限（分）はNULL不可（未送信の新規登録時は既定の1分で補完する）。
+    if original is None and "CalculationTime" not in values:
+        values["CalculationTime"] = MIN_CALCULATION_TIME_MINUTES
+    calculation_time = current["CalculationTime"]
+    if (
+        type(calculation_time) is not int
+        or not MIN_CALCULATION_TIME_MINUTES <= calculation_time <= MAX_CALCULATION_TIME_MINUTES
+    ):
+        raise HTTPException(
+            422,
+            f"計算時間上限は{MIN_CALCULATION_TIME_MINUTES}～{MAX_CALCULATION_TIME_MINUTES}分の整数で指定してください。",
+        )
     # 工程を固める対象範囲はNULL不可（未送信の新規登録時は0で補完する）。
     if original is None and "GroupingRangeDays" not in values:
         values["GroupingRangeDays"] = 0

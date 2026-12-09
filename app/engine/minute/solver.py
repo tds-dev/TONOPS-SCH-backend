@@ -248,12 +248,15 @@ def solve_problem(
     workers: int = 8,
     on_progress: Callable[[dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    max_time_seconds: float | None = None,
 ) -> SolveResult:
     # 設備・工程順・評価条件を計算モデルへ変換する。
     model_started = perf_counter()
     ctx = build_model(problem)
     model_seconds = perf_counter() - model_started
-    solver, result = solve_model(ctx.model, workers, on_progress, should_stop)
+    solver, result = solve_model(
+        ctx.model, workers, on_progress, should_stop, max_time_seconds=max_time_seconds
+    )
     result.model_seconds = model_seconds
     result.notes = ctx.notes
     result.objective_weights = {key: ctx.weight(key) for key in DEFAULT_WEIGHTS}

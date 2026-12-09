@@ -100,7 +100,8 @@ def seed_demo(db: Session, now: datetime | None = None) -> dict[str, int]:
 
     db.add(m.CalculationSetting(
         LocationID=location.LocationID, CalculationSettingName="パン製造・納期優先", TimeUnit="MINUTE",
-        DeadLineConstraintType="SOFT", Unscheduled=100000, DeadLine=1000,
+        DeadLineConstraintType="SOFT", CalculationTime=1, Unscheduled=100000, DeadLine=1000,
+        GroupingRangeDays=0,
         CreatedBy=USER,
     ))
 

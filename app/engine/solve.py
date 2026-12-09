@@ -175,10 +175,15 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
     run_started = time.perf_counter()
     run = db.get(SolverRun, run_id)
     plan = db.get(Plan, run.PlanID)
+    # 計算設定マスタの計算時間上限（分）を秒へ変換し、未取得時のみ環境既定値を使う。
+    setting = db.get(CalculationSetting, plan.CalculationSettingID)
+    time_limit_seconds = (
+        setting.time_limit_seconds() if setting is not None else settings.solver_max_time_seconds
+    )
     run.Status, run.StartAt = RUN_STATUS_RUNNING, run.StartAt or jst_now()
     started_at, run_type = run.StartAt, run.Type
     run.ResultLogJSON = {
-        "timeLimitSeconds": settings.solver_max_time_seconds,
+        "timeLimitSeconds": time_limit_seconds,
         "relativeGapLimit": settings.solver_relative_gap_limit,
     }
     db.commit()
@@ -199,9 +204,19 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
         on_progress = _progress_writer(factory, run_id)
         should_stop = _cancel_checker(factory, run_id)
         if isinstance(problem, DayProblem):
-            result = solve_day_problem(problem, on_progress=on_progress, should_stop=should_stop)
+            result = solve_day_problem(
+                problem,
+                on_progress=on_progress,
+                should_stop=should_stop,
+                max_time_seconds=time_limit_seconds,
+            )
         else:
-            result = solve_problem(problem, on_progress=on_progress, should_stop=should_stop)
+            result = solve_problem(
+                problem,
+                on_progress=on_progress,
+                should_stop=should_stop,
+                max_time_seconds=time_limit_seconds,
+            )
         on_progress({
             "phase": "FINALIZING",
             "wallTime": round(result.wall_time, 2),

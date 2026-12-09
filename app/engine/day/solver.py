@@ -952,6 +952,7 @@ def solve_day_problem(
     workers: int = 8,
     on_progress: Callable[[dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    max_time_seconds: float | None = None,
 ) -> SolveResult:
     if problem.num_days == 0:
         locked_out = [
@@ -975,7 +976,9 @@ def solve_day_problem(
     model_started = perf_counter()
     ctx = build_day_model(problem)
     model_seconds = perf_counter() - model_started
-    solver, result = solve_model(ctx.model, workers, on_progress, should_stop)
+    solver, result = solve_model(
+        ctx.model, workers, on_progress, should_stop, max_time_seconds=max_time_seconds
+    )
     result.model_seconds = model_seconds
     result.notes = ctx.notes
     result.objective_weights = ctx.objective_weights
