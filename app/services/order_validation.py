@@ -66,16 +66,18 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
     location = db.get(Location, location_id) if location_id is not None else None
     if location is None or location.DeleteFlag:
         raise HTTPException(422, "有効な拠点を指定してください。")
-    # 出荷日時はDB上NOT NULLのため、新規登録・部分更新のどちらでも未指定を許可しない。
+    # 出荷日時・納期は新規登録・部分更新のどちらでも未指定を許可しない。
     day_mode = location.LocationTimeUnit == "DAY"
     if value("ShippingDate") is None:
         raise HTTPException(422, "出荷日を入力してください。" if day_mode else "出荷日時を入力してください。")
+    if value("DeadLine") is None:
+        raise HTTPException(422, "納期を入力してください。")
     # 日単位では保存済み時刻に左右されず日付を比較し、既存の日時自体は変更しない。
     release, deadline = value("ReleaseAt"), value("DeadLine")
     if release is not None and deadline is not None:
         invalid_period = release.date() > deadline.date() if day_mode else release > deadline
         if invalid_period:
-            message = "納期は製造開始可能日以降に設定してください。" if day_mode else "納期は製造開始可能日時以降に設定してください。"
+            message = "納期は割付可能日以降に設定してください。" if day_mode else "納期は割付可能日時以降に設定してください。"
             raise HTTPException(422, message)
     # 製品はオーダーと同じ拠点のものだけ許可する。
     # 既存参照を変えない編集では、削除済みマスタの参照値を保持できるようにする。

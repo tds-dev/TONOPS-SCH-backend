@@ -8,7 +8,7 @@
 import logging
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 
 from sqlalchemy import delete, select
@@ -38,6 +38,10 @@ from app.models.transactions import (
     SolverRun,
 )
 
+from app.services.plan_validation import lock_plan_location
+
+# 下書きの割付を保持し、自動計算を促す案内。
+DAILY_QUANTITY_RECALC_NOTICE = "日別上限を変更しました。既存の割付は保持しています。計画ボードで再計算してください。"
 PROGRESS_EVERY_SEC = 1.0
 CANCEL_CHECK_EVERY_SEC = 2.0
 
@@ -96,7 +100,7 @@ def write_results(
         saved_rows.append(row)
 
     if isinstance(problem, DayProblem):
-        kpis, violations = write_day_evaluation(db, plan, problem, assignments, user)
+        kpis, violations = write_day_evaluation(db, plan, problem, assignments, user, recalculated=True)
     else:
         kpis, violations = write_evaluation(db, plan, problem, assignments, user)
     return SavedCalculation(saved_rows, kpis, violations)
@@ -116,13 +120,45 @@ def write_evaluation(
     return kpis, violations
 
 
+# 保存済みの日時を日単位計算に使う稼働日番号へ変換する。
+def day_assignments_from_rows(problem: DayProblem, rows: Iterable[PlanAssignment]) -> list[SAssignment]:
+    assignments: list[SAssignment] = []
+    for row in rows:
+        start = problem.dt_to_day_idx(row.StartAt)
+        end = problem.end_dt_to_day_idx(row.EndAt)
+        if start is not None and end is not None:
+            assignments.append(SAssignment(
+                row.TaskID, row.ResourceID, start, end, 0, bool(row.IsLocked), worker_id=row.WorkerID,
+            ))
+    return assignments
+
+
+# 保存済みの割付を読み込み、割付自体を変更せず日単位の評価を更新する。
+def refresh_day_plan_evaluation(
+    db: Session, plan: Plan, user: str, *, daily_quantity_changed: bool = False,
+) -> None:
+    problem = build_day_problem(db, plan)
+    rows = db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID))
+    assignments = day_assignments_from_rows(problem, rows)
+    write_day_evaluation(db, plan, problem, assignments, user, daily_quantity_changed=daily_quantity_changed)
+
+
 # 日次バケット方式の KPI と違反を再集計して T_PlanKpis / T_PlanViolations を置き換える。
 def write_day_evaluation(
-    db: Session, plan: Plan, problem: DayProblem, assignments: list[SAssignment], user: str
+    db: Session, plan: Plan, problem: DayProblem, assignments: list[SAssignment], user: str,
+    *, daily_quantity_changed: bool = False, recalculated: bool = False,
 ) -> tuple[dict[str, float], list[Violation]]:
     checked = [replace(a, locked=False) for a in assignments]
     kpis, violations = compute_day_kpis(problem, checked), check_day_schedule(problem, checked)
+    # 手動編集等で評価し直しても、自動再計算が済むまで日別上限の案内を保持する。
+    needs_recalc = daily_quantity_changed or (
+        not recalculated and db.scalar(select(PlanViolation.PlanID).where(
+            PlanViolation.PlanID == plan.PlanID, PlanViolation.Message == DAILY_QUANTITY_RECALC_NOTICE,
+        ).limit(1)) is not None
+    )
     _replace_evaluation(db, plan, kpis, violations, user)
+    if needs_recalc:
+        db.add(PlanViolation(PlanID=plan.PlanID, Severity="INFO", Message=DAILY_QUANTITY_RECALC_NOTICE, CreatedBy=user))
     return kpis, violations
 
 
@@ -224,8 +260,25 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
             "objective": result.objective,
         })
         save_started = time.perf_counter()
+        if isinstance(problem, DayProblem):
+            lock_plan_location(db, plan.LocationID)
+            db.refresh(plan)
         db.refresh(run)
         feasible = result.status in ("OPTIMAL", "FEASIBLE")
+        if feasible and isinstance(problem, DayProblem) and plan.Status != "DRAFT":
+            # 中止後に承認された計画には、後から到着した割付結果を保存しない。
+            feasible = False
+            result.notes.append("下書きではない計画のため、既存の割付を保持しました。")
+        if feasible and isinstance(problem, DayProblem) and run.Status == RUN_STATUS_CANCELLED:
+            # 中止の受付から探索停止までに上限が変更されたときは、古い条件で得た解を保存しない。
+            current = build_day_problem(db, plan, run_type)
+            if any(
+                {key: item.daily_quantity_exceptions for key, item in before.items() if item.daily_quantity_exceptions}
+                != {key: item.daily_quantity_exceptions for key, item in after.items() if item.daily_quantity_exceptions}
+                for before, after in ((problem.workers, current.workers), (problem.resources, current.resources))
+            ):
+                feasible = False
+                result.notes.append("計算中止後に日別上限が変更されたため、既存の割付を保持しました。")
         # 解がなかった場合や割付0件の解の場合に、前回の計画を消さない。
         if result.assignments:
             final_task_ids = {assignment.task_id for assignment in result.assignments}

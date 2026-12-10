@@ -7,7 +7,7 @@ from collections import defaultdict
 from app.core.timeutil import weekday_number
 from app.engine.common.constants import DAY_NAMES
 from app.engine.common.result import SAssignment, Violation
-from app.engine.day.problem import DayProblem, fmt_qty
+from app.engine.day.problem import DayProblem, fmt_qty, minimum_daily_limit
 
 
 # 日次割付と計算条件を照合し、必須違反（HARD）と納期遅れ（SOFT）を返す。
@@ -194,11 +194,11 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
             if task.counts_for_resource_cap and a.resource_id is not None
             else None
         )
-        res_cap = used_res.daily_capacity_qty if used_res is not None else None
         for d in range(a.start, a.end + 1):
             if 0 <= d < problem.num_days:
                 daily_load[(a.worker_id, d)] += order.quantity_scaled
                 daily_tasks[(a.worker_id, d)].append(task.id)
+                res_cap = used_res.daily_limit(d) if used_res is not None else None
                 if res_cap is not None and used_res is not None:
                     prev = daily_min_res.get((a.worker_id, d))
                     if prev is None or res_cap < prev[0]:
@@ -208,15 +208,12 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
         worker = problem.workers.get(wid)
         if worker is None:
             continue
-        worker_cap = worker.max_daily_qty
+        worker_cap = worker.daily_limit(d)
         res_cap_info = daily_min_res.get((wid, d))
-        if worker_cap is None and res_cap_info is None:
-            continue
-        # 作業者上限と当日使用リソースの最小上限のうち厳しい方を採用する。
-        limited_by_res = res_cap_info is not None and (worker_cap is None or res_cap_info[0] < worker_cap)
-        effective_cap = res_cap_info[0] if limited_by_res else worker_cap
-        assert effective_cap is not None
-        if total_qty > effective_cap:
+        res_cap = res_cap_info[0] if res_cap_info is not None else None
+        effective_cap = minimum_daily_limit(worker_cap, res_cap)
+        limited_by_res = res_cap is not None and (worker_cap is None or res_cap < worker_cap)
+        if effective_cap is not None and total_qty > effective_cap:
             limit_label = (
                 f"{res_cap_info[1]} 使用時の上限 {fmt_qty(effective_cap)}台"
                 if limited_by_res and res_cap_info is not None
@@ -248,13 +245,12 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
 
     for (rid, d), total_qty in sorted(res_daily_qty.items()):
         res = problem.resources.get(rid)
-        if res is None or res.daily_capacity_qty is None:
-            continue
-        if total_qty > res.daily_capacity_qty:
+        cap = res.daily_limit(d) if res is not None else None
+        if res is not None and cap is not None and total_qty > cap:
             out.append(Violation(
                 "HARD", "RESOURCE_DAILY_QTY_EXCEEDED",
                 f"{res.name} の {problem.fmt_day(d)} 稼働数量が上限を超過しています"
-                f"（{fmt_qty(total_qty)} / 上限 {fmt_qty(res.daily_capacity_qty)}）",
+                f"（{fmt_qty(total_qty)} / 上限 {fmt_qty(cap)}）",
                 task_id=res_daily_tasks[(rid, d)][-1],
             ))
 
@@ -319,9 +315,9 @@ def compute_day_kpis(problem: DayProblem, assignments: list[SAssignment]) -> dic
 
     # 1日台数上限が設定されている作業者の、出勤日総能力に対する平均台数負荷率（%）
     total_cap = sum(
-        w.max_daily_qty * len(w.available_days)
+        w.daily_limit(d) or 0
         for w in problem.workers.values()
-        if w.max_daily_qty is not None and w.available_days
+        for d in w.available_days
     )
     used_cap = 0
     for a in assignments:
@@ -330,9 +326,12 @@ def compute_day_kpis(problem: DayProblem, assignments: list[SAssignment]) -> dic
             continue
         worker = problem.workers.get(a.worker_id)
         order = problem.orders.get(task.order_id)
-        if worker is None or worker.max_daily_qty is None or order is None:
+        if worker is None or order is None:
             continue
-        in_range_days = sum(1 for d in range(a.start, a.end + 1) if 0 <= d < problem.num_days)
+        in_range_days = sum(
+            1 for d in range(a.start, a.end + 1)
+            if 0 <= d < problem.num_days and worker.daily_limit(d) is not None
+        )
         used_cap += order.quantity_scaled * in_range_days
 
     return {

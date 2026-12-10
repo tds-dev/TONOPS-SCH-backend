@@ -4,7 +4,9 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     SmallInteger,
@@ -379,6 +381,42 @@ class Worker(SoftDeleteMixin, Base):
     # 作業者名、日単位計算の1日作業台数上限（NULLは上限なし）、管理上の補足。
     WorkerName = Column(String(100), nullable=False)
     MaxDailyQuantity = Column(Numeric(18, 3), nullable=True)
+    Remarks = Column(String(500), nullable=True)
+
+
+class WorkerDailyQuantityException(AuditMixin, Base):
+    """指定期間内の作業者の1日上限を置き換える。"""
+
+    __tablename__ = "M_WorkerDailyQuantityExceptions"
+    __table_args__ = (
+        CheckConstraint("StartDate <= EndDate", name="DateRange"),
+        CheckConstraint("MaxDailyQuantity > 0", name="Quantity"),
+        Index("IX_M_WorkerDailyQuantityExceptions_WorkerID_StartDate", "WorkerID", "StartDate"),
+    )
+
+    WorkerDailyQuantityExceptionID = Column(Integer, primary_key=True, autoincrement=True)
+    WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
+    StartDate = Column(Date, nullable=False)
+    EndDate = Column(Date, nullable=False)
+    MaxDailyQuantity = Column(Numeric(18, 3), nullable=False)
+    Remarks = Column(String(500), nullable=True)
+
+
+class ResourceDailyQuantityException(AuditMixin, Base):
+    """指定期間内のリソースの1日上限を置き換える。"""
+
+    __tablename__ = "M_ResourceDailyQuantityExceptions"
+    __table_args__ = (
+        CheckConstraint("StartDate <= EndDate", name="DateRange"),
+        CheckConstraint("DailyCapacityQuantity >= 1", name="Quantity"),
+        Index("IX_M_ResourceDailyQuantityExceptions_ResourceID_StartDate", "ResourceID", "StartDate"),
+    )
+
+    ResourceDailyQuantityExceptionID = Column(Integer, primary_key=True, autoincrement=True)
+    ResourceID = Column(Integer, ForeignKey("M_Resources.ResourceID"), nullable=False)
+    StartDate = Column(Date, nullable=False)
+    EndDate = Column(Date, nullable=False)
+    DailyCapacityQuantity = Column(Integer, nullable=False)
     Remarks = Column(String(500), nullable=True)
 
 

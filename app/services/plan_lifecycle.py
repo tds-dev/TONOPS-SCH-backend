@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 
 from app.core.timeutil import jst_now
 from app.engine.common.kpi_keys import normalize_kpis
-from app.models.masters import Location
 from app.models.transactions import (
     Order,
     Plan,
@@ -29,7 +28,7 @@ from app.models.transactions import (
     SolverRun,
     Task,
 )
-from app.services.plan_validation import copy_plan_name, flush_named_plan, validate_plan_name
+from app.services.plan_validation import copy_plan_name, flush_named_plan, lock_plan_location, validate_plan_name
 
 # 承認を妨げない必須違反（未割付は「計画に入らなかった」だけで、計画自体は実行可能）
 NON_BLOCKING_HARD = {"UNSCHEDULED"}
@@ -58,6 +57,8 @@ def blocks_plan_approval(violation: PlanViolation, assigned_task_ids: set[int]) 
 
 # 拠点内の計画状態と割付を確認し、対象計画をマスタ計画にする。
 def approve_plan(db: Session, plan: Plan, user: str, force: bool = False) -> Plan:
+    lock_plan_location(db, plan.LocationID)
+    db.refresh(plan)
     _require_draft(plan)
     if _active_run(db, plan.PlanID):
         raise HTTPException(status.HTTP_409_CONFLICT, "計算中の計画は承認できません")
@@ -79,9 +80,6 @@ def approve_plan(db: Session, plan: Plan, user: str, force: bool = False) -> Pla
             {"message": f"必須制約の違反が {len(blocking)} 件あります。force=true で承認できます",
              "violations": [v.Message for v in blocking[:20]]},
         )
-
-    # 拠点行をロック（SQL Server では UPDLOCK）して、同じ拠点の同時承認を直列化する
-    db.execute(select(Location).where(Location.LocationID == plan.LocationID).with_for_update())
 
     overlapping = db.scalars(
         select(Plan).where(

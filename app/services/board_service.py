@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.core.timeutil import to_jst_naive, as_jst, weekday_number
 from app.engine.common.constants import DAY_NAMES
 from app.engine.common.kpi_keys import normalize_kpis
-from app.engine.day.problem import QTY_SCALE
+from app.engine.day.problem import QTY_SCALE, minimum_daily_limit
 from app.engine.day.snapshot import build_day_problem
 from app.engine.minute.snapshot import build_problem
 from app.models.masters import (
@@ -399,14 +399,11 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         e_idx = problem.end_dt_to_day_idx(a.EndAt)
         if s_idx is None or e_idx is None:
             continue
-        res_cap = (
-            problem.resources[a.ResourceID].daily_capacity_qty
-            if task.counts_for_resource_cap and a.ResourceID is not None and a.ResourceID in problem.resources
-            else None
-        )
+        resource = problem.resources.get(a.ResourceID) if task.counts_for_resource_cap else None
         for d_idx in range(s_idx, e_idx + 1):
             if 0 <= d_idx < problem.num_days:
                 load_scaled[(a.WorkerID, d_idx)] += dorder.quantity_scaled
+                res_cap = resource.daily_limit(d_idx) if resource is not None else None
                 if res_cap is not None:
                     prev_cap = worker_res_min_cap.get((a.WorkerID, d_idx))
                     worker_res_min_cap[(a.WorkerID, d_idx)] = res_cap if prev_cap is None else min(prev_cap, res_cap)
@@ -428,18 +425,16 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         for d_idx, d in enumerate(problem.working_days):
             used_s = load_scaled.get((w.id, d_idx), 0)
             res_min_s = worker_res_min_cap.get((w.id, d_idx))
-            # 当日使用リソースの1日上限が作業者上限より小さい場合は、実効上限をリソース上限へ引き下げる。
-            if w.max_daily_qty is None:
-                eff_cap_s = res_min_s
-            elif res_min_s is None:
-                eff_cap_s = w.max_daily_qty
-            else:
-                eff_cap_s = min(w.max_daily_qty, res_min_s)
+            worker_cap = w.daily_limit(d_idx)
+            eff_cap_s = minimum_daily_limit(worker_cap, res_min_s)
+            limited_by_resource = res_min_s is not None and (worker_cap is None or res_min_s < worker_cap)
             loads_by_date[d.isoformat()] = {
                 "used": round(used_s / QTY_SCALE, 3),
                 "available": d_idx in w.available_days,
                 "over": eff_cap_s is not None and used_s > eff_cap_s,
                 "effectiveMaxDailyQuantity": round(eff_cap_s / QTY_SCALE, 3) if eff_cap_s is not None else None,
+                "dailyQuantityException": d_idx in w.daily_quantity_exceptions,
+                "limitedByResource": limited_by_resource,
             }
         worker_loads.append({
             "workerId": w.id,
@@ -500,10 +495,13 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         for d_idx, d in enumerate(problem.working_days):
             used_s = res_qty_scaled.get((r.id, d_idx), 0)
             used_c = res_cnt.get((r.id, d_idx), 0)
-            over_qty = r.daily_capacity_qty is not None and used_s > r.daily_capacity_qty
+            cap = r.daily_limit(d_idx)
+            over_qty = cap is not None and used_s > cap
             r_loads_by_date[d.isoformat()] = {
                 "usedQty": round(used_s / QTY_SCALE, 3),
                 "usedCount": used_c,
+                "effectiveDailyCapacityQuantity": round(cap / QTY_SCALE, 3) if cap is not None else None,
+                "dailyQuantityException": d_idx in r.daily_quantity_exceptions,
                 "over": over_qty or ((r.id, d_idx) in res_over_batch),
             }
         resource_loads.append({

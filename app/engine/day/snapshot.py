@@ -1,4 +1,5 @@
 """DBから日次バケット計算・検証・手動編集用の DayProblem を構築する。"""
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, time, timedelta
 
 from fastapi import HTTPException
@@ -25,10 +26,12 @@ from app.models.masters import (
     ProductProcess,
     ProductProcessResource,
     Resource,
+    ResourceDailyQuantityException,
     ResourceGroup,
     Worker,
     WorkerCalendar,
     WorkerCalendarException,
+    WorkerDailyQuantityException,
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
@@ -98,6 +101,33 @@ def _ceil_working_idx(target: date, ext_dates: list[date], date_to_ext: dict[dat
 
 
 # 計画の拠点に属する稼働日・作業者・オーダー・タスクを DayProblem へまとめる。
+# 計画内の稼働日だけへ期間設定を展開する。開始日・終了日ともに含める。
+def _apply_daily_quantity_exceptions(
+    db: Session,
+    model: type,
+    target_id,
+    quantity,
+    targets: dict[int, DayWorker] | dict[int, DayResource],
+    working_days: list[date],
+    calculation_inputs: CalculationInputs | None,
+) -> None:
+    if not working_days:
+        return
+    for batch in chunks(list(targets)):
+        rows = db.scalars(select(model).where(
+            target_id.in_(batch), model.StartDate <= working_days[-1], model.EndDate >= working_days[0],
+        )).all()
+        if calculation_inputs is not None:
+            calculation_inputs.record_rows(rows)
+        for row in rows:
+            first = bisect_left(working_days, row.StartDate)
+            last = bisect_right(working_days, row.EndDate)
+            limit = scale_qty(getattr(row, quantity.key))
+            targets[getattr(row, target_id.key)].daily_quantity_exceptions.update(
+                (day, limit) for day in range(first, last)
+            )
+
+
 def build_day_problem(
     db: Session, plan: Plan, run_type: str = RUN_TYPE_FULL, *, calculation_inputs: CalculationInputs | None = None
 ) -> DayProblem:
@@ -214,6 +244,15 @@ def build_day_problem(
         )
         if r.ResourceGroupID is not None:
             group_members.setdefault(r.ResourceGroupID, []).append(r.ResourceID)
+
+    _apply_daily_quantity_exceptions(
+        db, WorkerDailyQuantityException, WorkerDailyQuantityException.WorkerID,
+        WorkerDailyQuantityException.MaxDailyQuantity, workers, working_days, calculation_inputs,
+    )
+    _apply_daily_quantity_exceptions(
+        db, ResourceDailyQuantityException, ResourceDailyQuantityException.ResourceID,
+        ResourceDailyQuantityException.DailyCapacityQuantity, resources, working_days, calculation_inputs,
+    )
 
     # ---- オーダーと製品・工程・タスクの読み込み
     order_filter = (

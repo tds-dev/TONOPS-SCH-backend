@@ -21,7 +21,7 @@ from app.engine.minute.edit import Change, apply_changes, new_violations
 from app.engine.minute.evaluate import compute_kpis
 from app.engine.minute.problem import Problem
 from app.engine.minute.snapshot import build_problem
-from app.engine.solve import is_day_mode, write_day_evaluation, write_evaluation
+from app.engine.solve import day_assignments_from_rows, is_day_mode, write_day_evaluation, write_evaluation
 from app.models.transactions import (
     Plan,
     PlanAssignment,
@@ -31,6 +31,7 @@ from app.models.transactions import (
     SolverRun,
 )
 from app.services.plan_lifecycle import NON_BLOCKING_HARD
+from app.services.plan_validation import lock_plan_location
 
 
 # 割付IDやタスクIDを使って指定する手動編集の要求。
@@ -108,16 +109,7 @@ def _load_day(
 ) -> tuple[DayProblem, dict[int, PlanAssignment], list[SAssignment]]:
     problem = build_day_problem(db, plan, calculation_inputs=calculation_inputs)
     rows = {a.TaskID: a for a in db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID))}
-    current: list[SAssignment] = []
-    for a in rows.values():
-        s_day = problem.dt_to_day_idx(a.StartAt)
-        e_day = problem.end_dt_to_day_idx(a.EndAt)
-        if s_day is None or e_day is None:
-            continue
-        current.append(SAssignment(
-            a.TaskID, a.ResourceID, s_day, e_day, 0, bool(a.IsLocked), worker_id=a.WorkerID
-        ))
-    return problem, rows, current
+    return problem, rows, day_assignments_from_rows(problem, rows.values())
 
 
 # 日次モードの変更要求を稼働日インデックスへ変換し、非稼働日指定はエラーとして返す。
@@ -201,6 +193,9 @@ def evaluate_edit(
 def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
               lock_moved: bool = True, force: bool = False) -> EditResult:
     """手動割付を確定し、自動計算の打ち切り後は補完結果もレビュー用に残す。"""
+    if is_day_mode(db, plan):
+        lock_plan_location(db, plan.LocationID)
+        db.refresh(plan)
     # 計算履歴は、ログへ渡すために必要な値を読み、保存確定後も再取得せずに使う。
     latest = db.execute(
         select(

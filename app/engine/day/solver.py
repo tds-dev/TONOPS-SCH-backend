@@ -23,7 +23,7 @@ from ortools.sat.python import cp_model
 from app.core.timeutil import weekday_number
 from app.engine.common.result import SAssignment
 from app.engine.common.solver_utils import SolveResult, priority_factor, solve_model
-from app.engine.day.problem import DayProblem, DayTask
+from app.engine.day.problem import DayProblem, DayTask, minimum_daily_limit
 
 # 日次バケット方式の既定評価重み（前倒し優先・後ろ倒しは出荷日−1稼働日まで許容）。
 DAY_DEFAULT_WEIGHTS = {
@@ -446,15 +446,6 @@ def _add_dependencies(ctx: _DayBuildContext) -> None:
                 m.Add(b.start_day <= a.end_day + dep.max_lag_days).OnlyEnforceIf(both)
 
 
-# 作業者本来の1日上限と、当日使用リソースの上限のうち厳しい（小さい）方を返す。
-def _min_optional_cap(a: int | None, b: int | None) -> int | None:
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return min(a, b)
-
-
 # 作業者×稼働日ごとの1日作業台数上限制約を追加する（先頭工程のみカウント、部品分譲除外）。
 # 当日使用するリソースの1日上限が作業者上限より小さい場合は、そのリソース上限へ作業者の1日合計上限を引き下げる。
 def _add_daily_capacity(ctx: _DayBuildContext) -> None:
@@ -476,16 +467,11 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
         qty = order.quantity_scaled
         if task.lock is not None:
             lk = task.lock
-            lk_res_cap = (
-                p.resources[lk.resource_id].daily_capacity_qty
-                if task.counts_for_resource_cap
-                and lk.resource_id is not None
-                and lk.resource_id in p.resources
-                else None
-            )
+            resource = p.resources.get(lk.resource_id) if task.counts_for_resource_cap else None
             for d in range(lk.start_day, lk.end_day + 1):
                 if 0 <= d < p.num_days:
                     locked_qty[(lk.worker_id, d)] += qty
+                    lk_res_cap = resource.daily_limit(d) if resource is not None else None
                     if lk_res_cap is not None:
                         prev_cap = locked_res_cap.get((lk.worker_id, d))
                         locked_res_cap[(lk.worker_id, d)] = (
@@ -502,19 +488,20 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
                     worker_day_slots[(wid, d)].append(x)
 
         if task.counts_for_resource_cap and tv.resource_vars:
-            bounded_rids = [
-                rid for rid in tv.resource_vars
-                if rid in p.resources and p.resources[rid].daily_capacity_qty is not None
-            ]
-            if bounded_rids:
-                for (wid, d), xs in worker_day_slots.items():
-                    if len(xs) == 1:
-                        w_day_act = xs[0]
-                    else:
-                        w_day_act = m.NewBoolVar(f"dwda_{task.id}_{wid}_{d}")
-                        m.Add(w_day_act == sum(xs))
-                    for rid in bounded_rids:
-                        free_worker_res_slots[(wid, d, rid)].append((w_day_act, tv.resource_vars[rid]))
+            for (wid, d), xs in worker_day_slots.items():
+                bounded_rids = [
+                    rid for rid in tv.resource_vars
+                    if rid in p.resources and p.resources[rid].daily_limit(d) is not None
+                ]
+                if not bounded_rids:
+                    continue
+                if len(xs) == 1:
+                    w_day_act = xs[0]
+                else:
+                    w_day_act = m.NewBoolVar(f"dwda_{task.id}_{wid}_{d}")
+                    m.Add(w_day_act == sum(xs))
+                for rid in bounded_rids:
+                    free_worker_res_slots[(wid, d, rid)].append((w_day_act, tv.resource_vars[rid]))
 
     # 作業者本来の1日上限（およびロック済み使用リソースによる引き下げ上限）を適用する。
     base_caps: dict[tuple[int, int], int | None] = {}
@@ -522,7 +509,7 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
         worker = p.workers.get(wid)
         if worker is None:
             continue
-        base_cap = _min_optional_cap(worker.max_daily_qty, locked_res_cap.get((wid, d)))
+        base_cap = minimum_daily_limit(worker.daily_limit(d), locked_res_cap.get((wid, d)))
         base_caps[(wid, d)] = base_cap
         if base_cap is None:
             continue
@@ -533,13 +520,13 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
     # 非ロックタスクで作業者上限より小さいリソースを使う日は、その日の作業者合計上限をリソース上限へ引き下げる。
     for (wid, d, rid), triggers in free_worker_res_slots.items():
         res = p.resources.get(rid)
-        if res is None or res.daily_capacity_qty is None:
+        res_cap = res.daily_limit(d) if res is not None else None
+        if res_cap is None:
             continue
         terms = free_terms.get((wid, d))
         if not terms:
             continue
         base_cap = base_caps.get((wid, d))
-        res_cap = res.daily_capacity_qty
         # ベース上限の方が既に厳しい（同じまたは小さい）場合は追加制約不要。
         if base_cap is not None and res_cap >= base_cap:
             continue
@@ -612,18 +599,11 @@ def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
 
         if not tv.resource_vars:
             continue
-        # 1日の稼働上限数量が設定されている候補リソースだけ占有変数を作成する。
-        bounded_rids = [
-            rid for rid in tv.resource_vars
-            if rid in p.resources and p.resources[rid].daily_capacity_qty is not None
-        ]
-        if not bounded_rids:
-            continue
-
-        # タスクが各稼働日 d に占有しているかを表すブール変数を取得する（slot_vars / day_vars 両対応）。
+        # 通常値または当日の例外値がある候補だけを集計する。
         for d, day_act in _task_day_active_vars(ctx, tv).items():
-            for rid in bounded_rids:
-                rv = tv.resource_vars[rid]
+            for rid, rv in tv.resource_vars.items():
+                if rid not in p.resources or p.resources[rid].daily_limit(d) is None:
+                    continue
                 # リソース選択（rv）と稼働日占有（day_act）の論理積を線形制約で表現する。
                 used = m.NewBoolVar(f"dru_{task.id}_{rid}_{d}")
                 m.Add(used <= rv)
@@ -634,9 +614,10 @@ def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
     # 1日の稼働上限数量制約（リソースを使用する各工程のオーダー数量を合計）。
     for (rid, d), terms in free_qty_terms.items():
         res = p.resources.get(rid)
-        if res is None or res.daily_capacity_qty is None:
+        res_cap = res.daily_limit(d) if res is not None else None
+        if res_cap is None:
             continue
-        remaining = max(0, res.daily_capacity_qty - locked_qty.get((rid, d), 0))
+        remaining = max(0, res_cap - locked_qty.get((rid, d), 0))
         m.Add(sum(qty * u for u, qty in terms) <= remaining)
 
 

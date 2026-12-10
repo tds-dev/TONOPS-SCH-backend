@@ -2,11 +2,24 @@
 from datetime import datetime
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.masters import Location
 from app.models.transactions import Plan
+
+
+# 日別上限の更新と計画操作が競合しないよう、拠点ごとに処理を直列化する。
+def lock_plan_location(db: Session, location_id: int) -> Location | None:
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLiteでは行ロックの代わりに書き込みトランザクションを先に取得する。
+        db.execute(update(Location).where(Location.LocationID == location_id).values(
+            LocationTimeUnit=Location.LocationTimeUnit, UpdatedAt=Location.UpdatedAt,
+        ))
+    return db.scalar(select(Location).where(Location.LocationID == location_id).with_hint(
+        Location, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql",
+    ).execution_options(populate_existing=True))
 
 
 # 計画名の保存列に合わせた最大文字数。

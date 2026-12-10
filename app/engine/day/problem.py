@@ -26,6 +26,15 @@ def fmt_qty(scaled: int) -> str:
     return f"{scaled / QTY_SCALE:.3f}".rstrip("0").rstrip(".")
 
 
+# 未設定を除き、両方の上限がある場合は小さい方を採用する。
+def minimum_daily_limit(a: int | None, b: int | None) -> int | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
+
+
 @dataclass
 class DayWorker:
     """日単位計算で割付先となる作業者と、1日上限・出勤可能日。"""
@@ -38,6 +47,12 @@ class DayWorker:
     available_days: set[int] = field(default_factory=set)
     # 計画期間と後続バッファを含む出勤可能日の昇順一覧（連休前制限の判定に使用）。
     available_dates: list[date] = field(default_factory=list)
+    # 指定期間に含まれる稼働日の上限。
+    daily_quantity_exceptions: dict[int, int] = field(default_factory=dict)
+
+    def daily_limit(self, day: int) -> int | None:
+        """当日の例外値を優先し、該当しない日は通常値を使う。"""
+        return self.daily_quantity_exceptions.get(day, self.max_daily_qty)
 
 
 @dataclass
@@ -52,6 +67,12 @@ class DayResource:
     daily_capacity_qty: int | None = None
     # 一度に対応できる台数上限（QTY_SCALE倍）。1オーダーの数量がこの値を超える場合は割付不可。Noneは上限なし。
     capacity_qty: int | None = None
+    # 指定期間に含まれる稼働日の上限。
+    daily_quantity_exceptions: dict[int, int] = field(default_factory=dict)
+
+    def daily_limit(self, day: int) -> int | None:
+        """当日の例外値を優先し、該当しない日は通常値を使う。"""
+        return self.daily_quantity_exceptions.get(day, self.daily_capacity_qty)
 
 
 @dataclass

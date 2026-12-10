@@ -17,10 +17,9 @@ from app.models.transactions import (
     SolverRun,
 )
 from app.engine.common.result import SAssignment
-from app.engine.day.snapshot import build_day_problem
 from app.engine.minute.snapshot import build_problem
-from app.engine.solve import is_day_mode, write_day_evaluation, write_evaluation
-from app.services.plan_validation import flush_named_plan, validate_plan_name, validate_plan_period, validate_plan_remarks
+from app.engine.solve import is_day_mode, refresh_day_plan_evaluation, write_evaluation
+from app.services.plan_validation import flush_named_plan, lock_plan_location, validate_plan_name, validate_plan_period, validate_plan_remarks
 
 
 # 指定時点に対する、開始が最も遅いマスタ計画を取得する。
@@ -102,13 +101,18 @@ def create_plan(
 
 # 名前・備考は全状態で、期間・計算設定は下書きだけ更新し、割付の日時と設備を保持する。
 def update_plan(db: Session, plan_id: int, values: dict[str, Any], user: str) -> Plan:
+    condition_keys = {"start_at", "end_at", "calculation_setting_id"}
+    if condition_keys.intersection(values):
+        # 期間を更新する前に、日別上限を保存する処理と同じ順序で拠点をロックする。
+        location_id = db.scalar(select(Plan.LocationID).where(Plan.PlanID == plan_id))
+        if location_id is not None:
+            lock_plan_location(db, location_id)
     # 同じ計画への同時編集を直列化して更新する。
     plan = db.scalar(select(Plan).where(Plan.PlanID == plan_id)
                      .with_hint(Plan, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
                      .execution_options(populate_existing=True))
     if plan is None:
         raise HTTPException(404, "計画が見つかりません。")
-    condition_keys = {"start_at", "end_at", "calculation_setting_id"}
     if condition_keys.intersection(values) and plan.Status != "DRAFT":
         raise HTTPException(409, "開始日時・終了日時・計算設定は下書きの計画のみ変更できます。")
     # 備考のNULLだけは内容の削除として受け付け、他項目の必須制約を維持する。
@@ -144,19 +148,10 @@ def update_plan(db: Session, plan_id: int, values: dict[str, Any], user: str) ->
         flush_named_plan(db, plan)
         if conditions_changed:
             # 割付そのものは移動・削除せず、新しい開始日時・計算設定を基準に評価だけを更新する。
-            rows = db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID)).all()
             if is_day_mode(db, plan):
-                day_problem = build_day_problem(db, plan)
-                day_assignments: list[SAssignment] = []
-                for row in rows:
-                    s_day = day_problem.dt_to_day_idx(row.StartAt)
-                    e_day = day_problem.end_dt_to_day_idx(row.EndAt)
-                    if s_day is not None and e_day is not None:
-                        day_assignments.append(SAssignment(
-                            row.TaskID, row.ResourceID, s_day, e_day, 0, row.IsLocked, worker_id=row.WorkerID
-                        ))
-                write_day_evaluation(db, plan, day_problem, day_assignments, user)
+                refresh_day_plan_evaluation(db, plan, user)
             else:
+                rows = db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID)).all()
                 assignments = [SAssignment(
                     row.TaskID, row.ResourceID,
                     int((row.StartAt - start).total_seconds() // 60),
@@ -177,6 +172,9 @@ def update_plan(db: Session, plan_id: int, values: dict[str, Any], user: str) ->
 
 # 下書き計画の重複実行を確認して、計算中状態の実行レコードを登録する。
 def create_run(db: Session, plan: Plan, user: str, run_type: str = RUN_TYPE_FULL) -> SolverRun:
+    if is_day_mode(db, plan):
+        lock_plan_location(db, plan.LocationID)
+        db.refresh(plan)
     if plan.Status != "DRAFT":
         raise HTTPException(status.HTTP_409_CONFLICT, f"Only DRAFT plans can be solved (plan is {plan.Status})")
     busy = db.scalar(

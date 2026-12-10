@@ -199,6 +199,51 @@ CREATE TABLE [M_Resources] (
 );
 GO
 
+-- 対象と期間を指定して、通常の1日上限を置き換える。
+CREATE TABLE [M_WorkerDailyQuantityExceptions] (
+    [WorkerDailyQuantityExceptionID] INTEGER NOT NULL IDENTITY,
+    [WorkerID] INTEGER NOT NULL,
+    [StartDate] DATE NOT NULL,
+    [EndDate] DATE NOT NULL,
+    [MaxDailyQuantity] NUMERIC(18, 3) NOT NULL,
+    [Remarks] NVARCHAR(500) NULL,
+    [CreatedAt] DATETIME2(7) NOT NULL,
+    [CreatedBy] NVARCHAR(254) NULL,
+    [UpdatedAt] DATETIME2(7) NULL,
+    [UpdatedBy] NVARCHAR(254) NULL,
+    CONSTRAINT [PK_M_WorkerDailyQuantityExceptions] PRIMARY KEY ([WorkerDailyQuantityExceptionID]),
+    CONSTRAINT [FK_M_WorkerDailyQuantityExceptions_WorkerID] FOREIGN KEY ([WorkerID]) REFERENCES [M_Workers] ([WorkerID]),
+    CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_DateRange] CHECK ([StartDate] <= [EndDate]),
+    CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_Quantity] CHECK ([MaxDailyQuantity] > 0)
+);
+GO
+
+CREATE INDEX [IX_M_WorkerDailyQuantityExceptions_WorkerID_StartDate]
+    ON [M_WorkerDailyQuantityExceptions] ([WorkerID], [StartDate]);
+GO
+
+CREATE TABLE [M_ResourceDailyQuantityExceptions] (
+    [ResourceDailyQuantityExceptionID] INTEGER NOT NULL IDENTITY,
+    [ResourceID] INTEGER NOT NULL,
+    [StartDate] DATE NOT NULL,
+    [EndDate] DATE NOT NULL,
+    [DailyCapacityQuantity] INTEGER NOT NULL,
+    [Remarks] NVARCHAR(500) NULL,
+    [CreatedAt] DATETIME2(7) NOT NULL,
+    [CreatedBy] NVARCHAR(254) NULL,
+    [UpdatedAt] DATETIME2(7) NULL,
+    [UpdatedBy] NVARCHAR(254) NULL,
+    CONSTRAINT [PK_M_ResourceDailyQuantityExceptions] PRIMARY KEY ([ResourceDailyQuantityExceptionID]),
+    CONSTRAINT [FK_M_ResourceDailyQuantityExceptions_ResourceID] FOREIGN KEY ([ResourceID]) REFERENCES [M_Resources] ([ResourceID]),
+    CONSTRAINT [CK_M_ResourceDailyQuantityExceptions_DateRange] CHECK ([StartDate] <= [EndDate]),
+    CONSTRAINT [CK_M_ResourceDailyQuantityExceptions_Quantity] CHECK ([DailyCapacityQuantity] >= 1)
+);
+GO
+
+CREATE INDEX [IX_M_ResourceDailyQuantityExceptions_ResourceID_StartDate]
+    ON [M_ResourceDailyQuantityExceptions] ([ResourceID], [StartDate]);
+GO
+
 CREATE TABLE [M_ProductSwitchTimes] (
 	[ProductSwitchTimeID] INTEGER NOT NULL IDENTITY, 
 	[LocationID] INTEGER NOT NULL, 
