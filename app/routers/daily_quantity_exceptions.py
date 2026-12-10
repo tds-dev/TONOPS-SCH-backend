@@ -73,11 +73,12 @@ def _require_day_location(location: Location | None) -> None:
 
 def _location_targets(db: Session, scope: QuantityScope, location_id: int):
     """通常値の一覧を取得し、別拠点・削除済みの対象を除く。"""
-    parent, _, target_key, _, _, _ = _table(scope)
-    sort = Resource.SortOrder if scope == "resources" else Worker.WorkerID
+    parent, _, _, _, _, _ = _table(scope)
+    # SQL Serverでは同じ列をORDER BYに重複指定できない。
+    order_columns = (Resource.SortOrder, Resource.ResourceID) if scope == "resources" else (Worker.WorkerID,)
     return db.scalars(select(parent)
         .where(parent.LocationID == location_id, parent.DeleteFlag == false())
-        .order_by(sort, getattr(parent, target_key))).all()
+        .order_by(*order_columns)).all()
 
 
 def _location_exceptions(db: Session, scope: QuantityScope, location_id: int):
