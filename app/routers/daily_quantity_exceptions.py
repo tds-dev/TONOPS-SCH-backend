@@ -35,16 +35,24 @@ class Period(ApiModel):
     end_date: date
 
 
+class ExistingQuantity(Period):
+    """画面を開いた後に期間や数量が変更されていないか照合するための元データ。"""
+
+    id: Annotated[int, Field(gt=0)]
+    quantity: Annotated[Decimal, Field(allow_inf_nan=False)]
+
+
 class QuantityRow(ApiModel):
-    """一覧で選んだ対象1件に適用する上限と備考。"""
+    """新規登録では備考を受け取り、登録済みの行では数量だけを変更する。"""
 
     target_id: Annotated[int, Field(gt=0)]
     quantity: Annotated[Decimal, Field(allow_inf_nan=False)]
     remarks: Annotated[str | None, Field(max_length=500)] = None
+    existing: ExistingQuantity | None = None
 
 
 class BulkCreate(Period):
-    """同じ期間を複数の対象へ一括登録する。"""
+    """新規の期間と、選択期間に重なる登録済みの上限をまとめて保存する。"""
 
     rows: Annotated[list[QuantityRow], Field(min_length=1)]
 
@@ -166,18 +174,22 @@ def _save(db: Session, plans: list[Plan], user: str) -> Response:
 def _check_overlaps(
     db: Session, scope: QuantityScope, location_id: int, period: Period, targets: dict[int, str],
     exclude_id: int | None = None,
-) -> None:
-    """同じ対象の期間が1日でも重なれば、対象名と既存期間を返す。"""
+) -> dict[int, WorkerDailyQuantityException | ResourceDailyQuantityException]:
+    """新規期間の重複を検査し、同じ検索結果を登録済みの数量変更の照合にも使う。"""
     _, model, target_key, pk, _, _ = _table(scope)
     query = _location_exceptions(db, scope, location_id).where(
         model.StartDate <= period.end_date, model.EndDate >= period.start_date,
     )
     if exclude_id is not None:
         query = query.where(getattr(model, pk) != exclude_id)
+    existing = {}
     for row in db.scalars(query.order_by(model.StartDate, getattr(model, pk))):
         target_id = getattr(row, target_key)
         if target_id in targets:
-            raise HTTPException(409, f"{targets[target_id]}の登録済み期間（{row.StartDate}〜{row.EndDate}）と重複しています。")
+            period_text = str(row.StartDate) if row.StartDate == row.EndDate else f"{row.StartDate}〜{row.EndDate}"
+            raise HTTPException(409, f"{targets[target_id]}の登録済み期間（{period_text}）と重複しています。")
+        existing[getattr(row, pk)] = row
+    return existing
 
 
 @router.post("/{scope}/{location_id}", status_code=204)
@@ -185,22 +197,46 @@ def create_exceptions(
     scope: QuantityScope, location_id: int, body: BulkCreate,
     db: Session = Depends(get_db), user: str = Depends(current_user),
 ):
-    """選んだ対象を、重複や入力漏れがない場合にまとめて登録する。"""
+    """新規と変更をすべて照合してから保存し、対象の計画を一度ずつ再評価する。"""
     _validate_period(body)
     _require_day_location(lock_plan_location(db, location_id))
     _, model, target_key, _, qty_key, name_key = _table(scope)
     targets = {getattr(row, target_key): getattr(row, name_key)
                for row in _location_targets(db, scope, location_id)}
-    selected = {row.target_id: targets[row.target_id] for row in body.rows if row.target_id in targets}
-    if len(selected) != len(body.rows):
+    new_rows = [row for row in body.rows if row.existing is None]
+    selected = {row.target_id: targets[row.target_id] for row in new_rows if row.target_id in targets}
+    if len(selected) != len(new_rows):
         raise HTTPException(422, "設定対象が重複しているか、拠点内に存在しません。一覧を再読込してください。")
-    _check_overlaps(db, scope, location_id, body, selected)
-    plans = _affected_plans(db, location_id, [(body.start_date, body.end_date)])
+    existing = _check_overlaps(db, scope, location_id, body, selected)
+    periods = {(body.start_date, body.end_date)} if new_rows else set()
+    updates = []
+    for item in body.rows:
+        original = item.existing
+        if original is None:
+            continue
+        # 取得範囲は同じ拠点・選択期間内に限定し、同じ設定の二重更新も防ぐ。
+        row = existing.pop(original.id, None)
+        if (row is None or getattr(row, target_key) != item.target_id
+                or (row.StartDate, row.EndDate) != (original.start_date, original.end_date)
+                or getattr(row, qty_key) != original.quantity):
+            raise HTTPException(409, "登録済みの日別上限が変更されています。一覧を再読み込みしてください。")
+        quantity = _validated_quantity(scope, item.quantity)
+        if quantity != original.quantity:
+            updates.append((row, quantity))
+            # 選択日が1日でも、登録済みの数量変更は元の期間全体に適用する。
+            periods.add((row.StartDate, row.EndDate))
+
+    if not periods:
+        return Response(status_code=204)
+    plans = _affected_plans(db, location_id, sorted(periods))
     db.add_all([model(**{
         target_key: row.target_id, qty_key: _validated_quantity(scope, row.quantity),
         "StartDate": body.start_date, "EndDate": body.end_date,
         "Remarks": (row.remarks or "").strip() or None, "CreatedBy": user,
-    }) for row in body.rows])
+    }) for row in new_rows])
+    for row, quantity in updates:
+        setattr(row, qty_key, quantity)
+        row.UpdatedBy = user
     return _save(db, plans, user)
 
 
