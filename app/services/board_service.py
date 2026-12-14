@@ -30,6 +30,7 @@ from app.models.masters import (
 from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanViolation, Task
 from app.schemas.base import coerce
 from app.services.plan_lifecycle import blocks_plan_approval
+from app.services.task_display_service import TaskDisplay, load_task_display
 from app.services.worktime import gaps
 
 SEVERITY_ORDER = {"HARD": 0, "SOFT": 1, "INFO": 2}
@@ -60,6 +61,22 @@ def _short_process_label(name: str) -> str:
     if name in PROCESS_SHORT_LABELS:
         return PROCESS_SHORT_LABELS[name]
     return name[:2]
+
+
+# 日単位・分単位ともに、課題の順序と承認判定を保ったまま関連タスクの情報を返す。
+def _board_issues(
+    issues: list[PlanViolation], assigned: set[int], task_display: dict[int, TaskDisplay],
+) -> list[dict]:
+    return [
+        {
+            "severity": issue.Severity,
+            "message": issue.Message,
+            "taskId": issue.TaskID,
+            "task": task_display.get(issue.TaskID) if issue.TaskID is not None else None,
+            "blocksApproval": blocks_plan_approval(issue, assigned),
+        }
+        for issue in sorted(issues, key=lambda v: (SEVERITY_ORDER[v.Severity], v.ViolationID))
+    ]
 
 
 # 稼働日・作業者軸のボード情報と、Excel風オーダー一覧・日別作業者負荷データを組み立てる。
@@ -238,11 +255,14 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         dorder = problem.orders[task.order_id]
         raw_order = order_rows.get(dorder.id)
         ship_at = raw_order.ShippingDate if raw_order else None
+        product = product_map.get(dorder.product_id) if dorder.product_id is not None else None
         unscheduled.append({
             "taskId": task.id,
             "orderId": task.order_id,
             "wbsNumber": dorder.no,
             "name": task.name,
+            "taskName": task.process_name,
+            "productName": product.ProductName if product else None,
             "durations": {str(wid): task.duration_days for wid in task.eligible_worker_ids},
             "requiresResource": task.requires_resource,
             "eligibleResourceIds": task.eligible_resource_ids,
@@ -535,15 +555,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         "setups": [],
         "nonWorking": non_working,
         "unscheduled": unscheduled,
-        "issues": [
-            {
-                "severity": v.Severity,
-                "message": v.Message,
-                "taskId": v.TaskID,
-                "blocksApproval": blocks_plan_approval(v, assigned),
-            }
-            for v in sorted(issues, key=lambda v: (SEVERITY_ORDER[v.Severity], v.ViolationID))
-        ],
+        "issues": _board_issues(issues, assigned, load_task_display(db, (v.TaskID for v in issues))),
         "kpis": kpis,
         "dailyView": {
             "workingDays": working_days_view,
@@ -655,17 +667,23 @@ def build_board(
             if e > s:
                 non_working.append({"resource": rid, "start": _local(problem.to_dt(s), tz), "end": _local(problem.to_dt(e), tz)})
 
-    # ---- 未割付タスク（ボードへドラッグして配置できる）
-    unscheduled = [
-        {
-            "taskId": t.id, "orderId": t.order_id, "wbsNumber": problem.orders[t.order_id].no, "name": t.name,
+    # ---- 未割付タスクの製品・工程名は、課題の表示情報とまとめて取得する。
+    unscheduled_tasks = [t for t in problem.tasks.values() if t.id not in assigned]
+    display_ids = {v.TaskID for v in issues if v.TaskID is not None}
+    display_ids.update(t.id for t in unscheduled_tasks)
+    task_display = load_task_display(db, display_ids)
+    unscheduled = []
+    for t in unscheduled_tasks:
+        order = problem.orders[t.order_id]
+        display = task_display.get(t.id)
+        unscheduled.append({
+            "taskId": t.id, "orderId": t.order_id, "wbsNumber": order.no, "name": t.name,
+            "taskName": display["taskName"] if display else t.name.removeprefix(f"{order.no} "),
+            "productName": display["productName"] if display else None,
             "durations": {str(o.resource_id): o.duration for o in t.options},
-            "deadLine": _local(problem.to_dt(problem.orders[t.order_id].due), tz) if problem.orders[t.order_id].due is not None else None,
-            "colorValue": (str(problem.orders[t.order_id].product_id) if problem.orders[t.order_id].product_id is not None
-                           else problem.orders[t.order_id].no),
-        }
-        for t in problem.tasks.values() if t.id not in assigned
-    ]
+            "deadLine": _local(problem.to_dt(order.due), tz) if order.due is not None else None,
+            "colorValue": str(order.product_id) if order.product_id is not None else order.no,
+        })
 
     # 既存DBの英語キーも日本語へ揃え、画面側の項目と一致させる。
     kpis = normalize_kpis({k.KpiKey: coerce(k.KpiValue) for k in db.scalars(select(PlanKpi).where(PlanKpi.PlanID == plan.PlanID))})
@@ -684,11 +702,6 @@ def build_board(
         "setups": setups,
         "nonWorking": non_working,
         "unscheduled": unscheduled,
-        "issues": [
-            # 実際の承認処理と同じ判定結果を画面へ返す。
-            {"severity": v.Severity, "message": v.Message, "taskId": v.TaskID,
-             "blocksApproval": blocks_plan_approval(v, assigned)}
-            for v in sorted(issues, key=lambda v: (SEVERITY_ORDER[v.Severity], v.ViolationID))
-        ],
+        "issues": _board_issues(issues, assigned, task_display),
         "kpis": kpis,
     }

@@ -14,6 +14,7 @@ from app.models.masters import Product, Resource, ResourceGroup, Location, Worke
 from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, Task
 from app.schemas.base import coerce
 from app.services.plan_lifecycle import master_assignments
+from app.services.task_display_service import load_task_display
 
 KIND_LABEL = {"MOVED": "時刻変更", "RESOURCE": "設備変更", "ADDED": "追加", "REMOVED": "割付解除"}
 
@@ -67,12 +68,7 @@ def compare_plans(db: Session, a_id: int, b_id: int) -> dict:
     sa = slots(a_id)
     sb = slots(b_id)
     changes = assignment_diff(sa, sb)
-    task_ids = {c.task_id for c in changes}
-    info = {
-        t.TaskID: (j.WBSNumber, t.TaskName)
-        for ids in chunks(task_ids)
-        for t, j in db.execute(select(Task, Order).join(Order, Order.OrderID == Task.OrderID).where(Task.TaskID.in_(ids)))
-    }
+    info = load_task_display(db, (change.task_id for change in changes))
     res = {r.ResourceID: r for r in db.scalars(select(Resource).where(Resource.LocationID == plan_a.LocationID))}
     workers = {w.WorkerID: w for w in db.scalars(select(Worker).where(Worker.LocationID == plan_a.LocationID))}
 
@@ -106,7 +102,8 @@ def compare_plans(db: Session, a_id: int, b_id: int) -> dict:
         "totalTasks": len(set(sa) | set(sb)),
         "changes": [
             {
-                "taskId": c.task_id, "wbsNumber": info.get(c.task_id, ("", ""))[0], "taskName": info.get(c.task_id, ("", ""))[1],
+                "taskId": c.task_id,
+                **info.get(c.task_id, {"wbsNumber": "", "taskName": "", "productName": None}),
                 "kind": c.kind, "shiftMinutes": c.shift_minutes, "description": _shift_text(c.kind, c.shift_minutes, worker_mode),
                 "a": slot_view(c.a), "b": slot_view(c.b),
             }
