@@ -47,15 +47,15 @@ INSERT INTO [M_Calendars] ([CalendarID], [LocationID], [DayOfWeek], [StartTime],
 SET IDENTITY_INSERT [M_Calendars] OFF;
 SET @IdentityTable = NULL;
 
--- M_CalendarExceptions: センシング例外休日6件（2026-12-28～2027-01-01, 2027-01-11。全作業者へ自動適用）
+-- M_CalendarExceptions: センシング例外休日6件（2026-12-28～2027-01-01, 2027-01-11。IsWorking=0=休日、1=例外稼働日。全作業者へ自動適用）
 SET @IdentityTable = N'M_CalendarExceptions';
 SET IDENTITY_INSERT [M_CalendarExceptions] ON;
-INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (1, 1, '2026-12-28T00:00:00.0000000', '2026-12-29T00:00:00.0000000', N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
-INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (2, 1, '2026-12-29T00:00:00.0000000', '2026-12-30T00:00:00.0000000', N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
-INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (3, 1, '2026-12-30T00:00:00.0000000', '2026-12-31T00:00:00.0000000', N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
-INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (4, 1, '2026-12-31T00:00:00.0000000', '2027-01-01T00:00:00.0000000', N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
-INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (5, 1, '2027-01-01T00:00:00.0000000', '2027-01-02T00:00:00.0000000', N'元日', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
-INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (6, 1, '2027-01-11T00:00:00.0000000', '2027-01-12T00:00:00.0000000', N'成人の日', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [IsWorking], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (1, 1, '2026-12-28T00:00:00.0000000', '2026-12-29T00:00:00.0000000', 0, N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [IsWorking], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (2, 1, '2026-12-29T00:00:00.0000000', '2026-12-30T00:00:00.0000000', 0, N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [IsWorking], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (3, 1, '2026-12-30T00:00:00.0000000', '2026-12-31T00:00:00.0000000', 0, N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [IsWorking], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (4, 1, '2026-12-31T00:00:00.0000000', '2027-01-01T00:00:00.0000000', 0, N'年末年始休業', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [IsWorking], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (5, 1, '2027-01-01T00:00:00.0000000', '2027-01-02T00:00:00.0000000', 0, N'元日', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_CalendarExceptions] ([ExceptionID], [LocationID], [StartAt], [EndAt], [IsWorking], [Reason], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (6, 1, '2027-01-11T00:00:00.0000000', '2027-01-12T00:00:00.0000000', 0, N'成人の日', '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL);
 SET IDENTITY_INSERT [M_CalendarExceptions] OFF;
 SET @IdentityTable = NULL;
 
@@ -514,10 +514,10 @@ FROM [M_Workers] w
 JOIN [M_Calendars] c ON c.LocationID = w.LocationID AND c.DeleteFlag = 0
 WHERE w.DeleteFlag = 0;
 
--- M_WorkerCalendarExceptions: パン工場1件（センシングの会社共通休日はM_CalendarExceptionsで自動適用）
+-- M_WorkerCalendarExceptions: パン工場1件（IsWorking=0=休日、1=例外稼働日。センシングの会社共通休日はM_CalendarExceptionsで自動適用）
 SET @IdentityTable = N'M_WorkerCalendarExceptions';
 SET IDENTITY_INSERT [M_WorkerCalendarExceptions] ON;
-INSERT INTO [M_WorkerCalendarExceptions] ([ExceptionID], [WorkerID], [StartAt], [EndAt], [Remark], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (1, 7, '2026-11-16T10:00:00', '2026-11-16T11:00:00', N'研修（デモ）', '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL);
+INSERT INTO [M_WorkerCalendarExceptions] ([ExceptionID], [WorkerID], [StartAt], [EndAt], [IsWorking], [Remark], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES (1, 7, '2026-11-16T10:00:00', '2026-11-16T11:00:00', 0, N'研修（デモ）', '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL);
 SET IDENTITY_INSERT [M_WorkerCalendarExceptions] OFF;
 SET @IdentityTable = NULL;
 

@@ -19,11 +19,12 @@ class WorkSpec:
     end: time
 
 
-# 稼働時間から除外する休日・停止の日本時間の日時。
+# 稼働時間の例外（休日・停止、または例外稼働日・特別稼働）の日本時間の日時。
 @dataclass(frozen=True)
 class ExceptionSpec:
     start: datetime  # 時差情報なしの日本時間
     end: datetime  # 時差情報なしの日本時間
+    is_working: bool = False  # False=例外休日・停止、True=例外稼働・特別稼働
 
 
 # 重なる勤務時間や連続した勤務時間をまとめる。
@@ -63,16 +64,26 @@ def clip(intervals: list[Interval], start: datetime, end: datetime) -> list[Inte
     return [(max(s, start), min(e, end)) for s, e in intervals if e > start and s < end]
 
 
-# 週次勤務を実際の日付へ展開し、停止例外と指定期間を反映する。
-def expand_working_time(
-    work_rows: list[WorkSpec],
-    exceptions: list[ExceptionSpec],
-    start: datetime,
-    end: datetime,
-    tz: str,
-) -> list[Interval]:
-    """`start` から `end` まで（時差情報なしの日本時間）の稼働区間（時差情報なしの日本時間）。"""
-    # 確認期間の開始日から、同じ日付内の勤務だけを展開する。
+# 2つの稼働区間リストの重なる区間（積集合）を求める。
+def intersect(left: list[Interval], right: list[Interval]) -> list[Interval]:
+    left = merge(left)
+    right = merge(right)
+    out: list[Interval] = []
+    i, j = 0, 0
+    while i < len(left) and j < len(right):
+        s = max(left[i][0], right[j][0])
+        e = min(left[i][1], right[j][1])
+        if e > s:
+            out.append((s, e))
+        if left[i][1] < right[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+# 週次勤務を指定期間の各暦日へ展開する共通処理。
+def _expand_weekly_base(work_rows: list[WorkSpec], start: datetime, end: datetime) -> list[Interval]:
     first_local = to_jst_naive(start).date()
     last_local = to_jst_naive(end).date()
     base: list[Interval] = []
@@ -85,8 +96,55 @@ def expand_working_time(
             local_end = datetime.combine(day, p.end)
             base.append((to_jst_naive(local_start), to_jst_naive(local_end)))
         day += timedelta(days=1)
-    # 例外はすべて休日・停止として扱い、追加稼働には使わない。
-    working = subtract(base, [(x.start, x.end) for x in exceptions])
+    return base
+
+
+# 週次勤務を実際の日付へ展開し、例外休日（除外）と例外稼働（追加）を反映する。
+def expand_working_time(
+    work_rows: list[WorkSpec],
+    exceptions: list[ExceptionSpec],
+    start: datetime,
+    end: datetime,
+    tz: str,
+) -> list[Interval]:
+    """`start` から `end` まで（時差情報なしの日本時間）の稼働区間（時差情報なしの日本時間）。"""
+    base = _expand_weekly_base(work_rows, start, end)
+    # 例外休日（is_working=False）を差し引き、例外稼働（is_working=True）を加算する。
+    off_holes = [(x.start, x.end) for x in exceptions if not x.is_working]
+    extra_work = [(x.start, x.end) for x in exceptions if x.is_working]
+    working = subtract(base, off_holes)
+    if extra_work:
+        working = merge(working + extra_work)
+    return clip(working, start, end)
+
+
+# 拠点連動型（案A）で作業者の稼働区間を展開する。
+# 拠点の例外稼働日は原則全作業者へ反映し、作業者個人の例外休日で除外できるようにする。
+def expand_worker_working_time(
+    worker_work_rows: list[WorkSpec],
+    location_exceptions: list[ExceptionSpec],
+    worker_exceptions: list[ExceptionSpec],
+    start: datetime,
+    end: datetime,
+    tz: str,
+) -> list[Interval]:
+    """拠点の例外稼働・例外休日と、作業者個人の通常稼働・例外を合成した稼働区間を返す。"""
+    base = _expand_weekly_base(worker_work_rows, start, end)
+    # 1. 拠点の例外稼働日をベース稼働へ加算（特定土日などは原則全作業者を出勤可能とする）
+    loc_extra = [(x.start, x.end) for x in location_exceptions if x.is_working]
+    if loc_extra:
+        base = merge(base + loc_extra)
+    # 2. 拠点の例外休日と作業者個人の例外休日を差し引く
+    off_holes = [
+        (x.start, x.end) for x in location_exceptions if not x.is_working
+    ] + [
+        (x.start, x.end) for x in worker_exceptions if not x.is_working
+    ]
+    working = subtract(base, off_holes)
+    # 3. 作業者個人の例外稼働を加算
+    worker_extra = [(x.start, x.end) for x in worker_exceptions if x.is_working]
+    if worker_extra:
+        working = merge(working + worker_extra)
     return clip(working, start, end)
 
 

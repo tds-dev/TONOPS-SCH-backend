@@ -196,10 +196,10 @@ def seed_demo(db: Session, now: datetime | None = None) -> dict[str, int]:
                 ))
     db.add_all(worker_calendars)
     db.flush()
-    # 作業者Aの例外休日を本人へ直接登録する。計画計算への適用は行わない。
+    # 作業者Aの例外休日を本人へ直接登録する（IsWorking=Falseで休日扱い）。計画計算への適用は行わない。
     db.add(m.WorkerCalendarException(
         WorkerID=workers[0].WorkerID,
-        StartAt=start.replace(hour=10), EndAt=start.replace(hour=11), Remark="研修（デモ）", CreatedBy=USER,
+        StartAt=start.replace(hour=10), EndAt=start.replace(hour=11), IsWorking=False, Remark="研修（デモ）", CreatedBy=USER,
     ))
 
     # オーダーは店舗からの製造依頼。製品・個数・納期を指定し、製品工程から個別のタスクを作る。

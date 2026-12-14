@@ -47,13 +47,43 @@ from app.services.calendar_service import calendar_specs
 from app.services.process_group_resource_service import load_process_group_resources
 from app.services.product_validation import validate_weekday_settings
 from app.services.task_conditions import TaskWeekdayRestriction
-from app.services.worktime import ExceptionSpec, WorkSpec, expand_working_time
+from app.services.worktime import (
+    ExceptionSpec,
+    Interval,
+    WorkSpec,
+    expand_worker_working_time,
+    expand_working_time,
+)
 
 # 出荷日逆算・期間外ロックの変換に使う計画前後の稼働日展開バッファ（暦日）。
 CALENDAR_BUFFER_DAYS = 90
 
 
-# 週次勤務と停止例外を展開し、1分でも稼働時間が残る日付の集合を返す。
+# 展開済み稼働区間（複数日またぎを含む）から、1分でも稼働時間が残る日付の集合を返す。
+def _intervals_to_dates(intervals: list[Interval]) -> set[date]:
+    dates: set[date] = set()
+    for s, e in intervals:
+        if e <= s:
+            continue
+        cur = s.date()
+        last = (e - timedelta(microseconds=1)).date()
+        while cur <= last:
+            dates.add(cur)
+            cur += timedelta(days=1)
+    return dates
+
+
+# 期間内の全暦日集合を返す（勤務未登録時のフォールバック用）。
+def _all_dates(first_day: date, last_day: date) -> set[date]:
+    out: set[date] = set()
+    cur = first_day
+    while cur <= last_day:
+        out.add(cur)
+        cur += timedelta(days=1)
+    return out
+
+
+# 週次勤務と例外（休日・稼働）を展開し、1分でも稼働時間が残る日付の集合を返す。
 def _active_dates(
     work_rows: list[WorkSpec],
     exceptions: list[ExceptionSpec],
@@ -65,16 +95,33 @@ def _active_dates(
         return set()
     # 勤務未登録の拠点は全暦日を稼働日として扱う。
     if not work_rows:
-        out: set[date] = set()
-        cur = first_day
-        while cur <= last_day:
-            out.add(cur)
-            cur += timedelta(days=1)
-        return out
+        return _all_dates(first_day, last_day)
     start_dt = datetime.combine(first_day, time(0, 0))
     end_dt = datetime.combine(last_day + timedelta(days=1), time(0, 0))
     intervals = expand_working_time(work_rows, exceptions, start_dt, end_dt, tz)
-    return {s.date() for s, e in intervals if e > s}
+    return _intervals_to_dates(intervals)
+
+
+# 案A（拠点連動型）で作業者の出勤可能日集合を返す。
+# 拠点の例外稼働日は原則出勤可能とし、作業者個人の例外休日で除外できるようにする。
+def _worker_active_dates(
+    worker_work_rows: list[WorkSpec],
+    location_exceptions: list[ExceptionSpec],
+    worker_exceptions: list[ExceptionSpec],
+    first_day: date,
+    last_day: date,
+    tz: str,
+) -> set[date]:
+    if last_day < first_day:
+        return set()
+    if not worker_work_rows:
+        return _all_dates(first_day, last_day)
+    start_dt = datetime.combine(first_day, time(0, 0))
+    end_dt = datetime.combine(last_day + timedelta(days=1), time(0, 0))
+    intervals = expand_worker_working_time(
+        worker_work_rows, location_exceptions, worker_exceptions, start_dt, end_dt, tz
+    )
+    return _intervals_to_dates(intervals)
 
 
 # 指定日以前で最も近い稼働日の拡張インデックスを返す（非稼働日の出荷日対応）。
@@ -191,17 +238,17 @@ def build_day_problem(
             for we in db.scalars(
                 select(WorkerCalendarException).where(WorkerCalendarException.WorkerID.in_(batch))
             ):
-                worker_excs[we.WorkerID].append(ExceptionSpec(we.StartAt, we.EndAt))
+                worker_excs[we.WorkerID].append(ExceptionSpec(we.StartAt, we.EndAt, bool(we.IsWorking)))
                 if calculation_inputs is not None:
                     calculation_inputs.record_rows((we,))
 
     workers: dict[int, DayWorker] = {}
     for w in worker_rows:
-        # 作業者の通常勤務が未登録の場合は拠点カレンダーを既定として本人の例外休日だけ差し引く。
+        # 作業者の通常勤務が未登録の場合は拠点カレンダーを既定として使用する。
         w_work = worker_cals[w.WorkerID] if worker_cals[w.WorkerID] else loc_work
-        combined_excs = loc_excs + worker_excs[w.WorkerID]
+        # 案A（拠点連動型）：拠点の例外稼働日は原則出勤可能とし、拠点・本人の例外休日を差し引く。
         # 計画最終日の連休前判定にも対応するため、後続バッファ末尾まで出勤可能日を展開する。
-        w_active = _active_dates(w_work, combined_excs, plan_first, buf_last, tz)
+        w_active = _worker_active_dates(w_work, loc_excs, worker_excs[w.WorkerID], plan_first, buf_last, tz)
         # 拠点の稼働日と作業者本人の出勤可能日の両方を満たす日だけを採用する。
         w_working_dates = sorted(w_active & loc_active)
         avail = {date_to_ext[d] for d in w_working_dates if d in date_to_ext and 0 <= date_to_ext[d] < len(working_days)}

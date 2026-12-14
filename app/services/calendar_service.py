@@ -123,22 +123,27 @@ def delete_calendar(db: Session, row: Calendar, user: str) -> None:
     row.UpdatedBy = user
 
 
-# 停止予定の所属拠点と、開始・終了日時の順序を確認する。
+# 例外（休日・停止、または例外稼働）の所属拠点と、開始・終了日時・稼働フラグを確認する。
 def validate_calendar_exception_write(db: Session, original: CalendarException | None, values: dict[str, Any]) -> None:
     location_id = _value(original, values, "LocationID")
     _location(db, location_id)
     if original is not None and original.LocationID != location_id:
-        raise HTTPException(422, "登録済み停止例外の拠点は変更できません。")
-    # 勤務未登録時に停止予定だけを作らない従来の受付条件を維持する。
+        raise HTTPException(422, "登録済みカレンダー例外の拠点は変更できません。")
+    # 勤務未登録時に例外だけを作らない従来の受付条件を維持する。
     existing_id = db.scalar(select(Calendar.CalendarID).where(
         Calendar.LocationID == location_id, Calendar.DeleteFlag == false(),
     ).limit(1))
     if existing_id is None:
-        raise HTTPException(422, "週間の稼働時間を登録してから停止予定を設定してください。")
+        raise HTTPException(422, "週間の稼働時間を登録してから例外を設定してください。")
     start = _value(original, values, "StartAt")
     end = _value(original, values, "EndAt")
     if not isinstance(start, datetime) or not isinstance(end, datetime) or end <= start:
         raise HTTPException(422, "終了日時は開始日時より後にしてください。")
+    if "IsWorking" in values and not isinstance(values["IsWorking"], bool):
+        raise HTTPException(422, "稼働日フラグ（isWorking）は真偽値で指定してください。")
+    reason = _value(original, values, "Reason")
+    if reason is not None and len(reason) > 100:
+        raise HTTPException(422, "理由は100文字以内で入力してください。")
 
 
 # 指定拠点の全有効勤務と、その拠点に直接紐づく停止予定を取得する。
@@ -160,7 +165,7 @@ def calendar_specs(
         calculation_inputs.record_rows(exceptions)
     return (
         [WorkSpec(row.DayOfWeek, row.StartTime, row.EndTime) for row in rows],
-        [ExceptionSpec(row.StartAt, row.EndAt) for row in exceptions],
+        [ExceptionSpec(row.StartAt, row.EndAt, bool(row.IsWorking)) for row in exceptions],
     )
 
 

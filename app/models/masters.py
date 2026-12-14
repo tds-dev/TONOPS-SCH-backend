@@ -75,7 +75,9 @@ class CalendarException(AuditMixin, Base):
     # 時刻だけでなく日付も持つ日本時間の日時。API入出力では時差を変換する。
     StartAt = Column(DateTime, nullable=False)
     EndAt = Column(DateTime, nullable=False)
-    # 休日・設備点検などの登録理由。
+    # 0（False）は例外休日・停止、1（True）は例外稼働日・特別稼働。既定は休日。
+    IsWorking = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    # 休日・設備点検・特別稼働などの登録理由。
     Reason = Column(String(100), nullable=True)
 
 
@@ -497,8 +499,10 @@ class WorkerCalendarException(AuditMixin, Base):
     # 例外休日の識別番号と、直接の適用先となる作業者。
     ExceptionID = Column(Integer, primary_key=True, autoincrement=True)
     WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
-    # 不在期間は日本時間の日時として保持し、複数日にまたがる不在も許可する。
+    # 例外期間は日本時間の日時として保持し、複数日にまたがる期間も許可する。
     StartAt = Column(DateTime, nullable=False)
     EndAt = Column(DateTime, nullable=False)
-    # ユーザー指定の単数形Remarkで不在理由を記録する。
+    # 0（False）は例外休日・不在、1（True）は例外稼働日・特別出勤。既定は休日。
+    IsWorking = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    # ユーザー指定の単数形Remarkで理由・備考を記録する。
     Remark = Column(String(500), nullable=True)

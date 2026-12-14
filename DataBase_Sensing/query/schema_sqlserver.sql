@@ -1,3 +1,4 @@
+-- 2026-12-14: M_CalendarExceptions・M_WorkerCalendarExceptionsに例外稼働日・休日を区別するIsWorking（0=休日、1=稼働日）を追加。
 -- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap、教育向け優先割当IsPriorityを含む）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可、M_ResourceGroups・M_Resourcesに対象工程区分（ProcessGroupID）、M_ProductProcesses.IsInspectionReportTargetFlagとT_Orders.InspectionReportDeadLine（検査成績書納期）を追加。
 -- 2026-11-26: M_Resources.CapacityをNULL許可とし、M_Resources.DailyCapacityQuantityとM_ProductProcesses.MaxHolidaysAfterを反映。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名。T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除。
 -- 2026-11-24: 日単位計算モード（フェーズ1）対応。M_ProcessGroupsを追加し、製品・工程・作業者の日次列とT_PlanAssignmentsのResourceID/WorkerIDのNULL許可を反映。
@@ -163,6 +164,8 @@ CREATE TABLE [M_CalendarExceptions] (
 	[LocationID] INTEGER NOT NULL, 
 	[StartAt] DATETIME2(7) NOT NULL, 
 	[EndAt] DATETIME2(7) NOT NULL, 
+	-- 0は例外休日・停止、1は例外稼働日・特別稼働。
+	[IsWorking] BIT NOT NULL DEFAULT 0, 
 	[Reason] NVARCHAR(100) NULL, 
 	[CreatedAt] DATETIME2(7) NOT NULL, 
 	[CreatedBy] NVARCHAR(254) NULL, 
@@ -501,6 +504,8 @@ CREATE TABLE [M_WorkerCalendarExceptions] (
 	[WorkerID] INTEGER NOT NULL, 
 	[StartAt] DATETIME2(7) NOT NULL, 
 	[EndAt] DATETIME2(7) NOT NULL, 
+	-- 0は例外休日・不在、1は例外稼働日・特別出勤。
+	[IsWorking] BIT NOT NULL DEFAULT 0, 
 	[Remark] NVARCHAR(500) NULL, 
 	[CreatedAt] DATETIME2(7) NOT NULL, 
 	[CreatedBy] NVARCHAR(254) NULL, 

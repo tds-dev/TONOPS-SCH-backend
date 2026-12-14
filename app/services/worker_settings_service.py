@@ -18,10 +18,17 @@ from app.models.masters import (
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
-from app.services.calendar_service import _validate_work_times
+from app.services.calendar_service import _validate_work_times, calendar_specs
 from app.services.product_validation import _value
 from app.services.worker_service import _locked_worker, validate_max_daily_quantity
-from app.services.worktime import ExceptionSpec, Interval, WorkSpec, expand_working_time
+from app.services.worktime import (
+    ExceptionSpec,
+    Interval,
+    WorkSpec,
+    expand_worker_working_time,
+    expand_working_time,
+    intersect,
+)
 
 
 # 有効な所属拠点の作業者を取得し、本人の削除と設定保存が同時に進まないよう保護する。
@@ -112,33 +119,46 @@ def copy_location_calendar(db: Session, worker_id: int, user: str) -> None:
         row.UpdatedBy = user
 
 
-# 例外休日の作業者を直接確認し、勤務未登録でも休日の登録を受け付ける。
+# 例外（休日・特別出勤）の作業者を直接確認し、勤務未登録でも登録を受け付ける。
 def validate_worker_exception(db: Session, original: WorkerCalendarException | None, values: dict[str, Any]) -> None:
     worker_id = _value(original, values, "WorkerID")
     _worker(db, worker_id)
     if original is not None and original.WorkerID != worker_id:
-        raise HTTPException(422, "登録済み例外休日の作業者は変更できません。")
-    # 時刻だけでなく日付を持つため、複数日にまたがる休日も同じ条件で受け付ける。
+        raise HTTPException(422, "登録済み例外の作業者は変更できません。")
+    # 時刻だけでなく日付を持つため、複数日にまたがる期間も同じ条件で受け付ける。
     start, end = _value(original, values, "StartAt"), _value(original, values, "EndAt")
     if not isinstance(start, datetime) or not isinstance(end, datetime) or end <= start:
         raise HTTPException(422, "終了日時は開始日時より後にしてください。")
+    if "IsWorking" in values and not isinstance(values["IsWorking"], bool):
+        raise HTTPException(422, "稼働日フラグ（isWorking）は真偽値で指定してください。")
     _optional_text(original, values, "Remark", "備考", 500)
 
 
-# 作業者の通常稼働時間を展開し、本人に直接紐づく例外休日を差し引く。
+# 作業者の通常稼働時間と例外（休日・特別出勤）に、所属拠点の稼働・例外（案A）を反映して展開する。
 def worker_working_time(db: Session, worker_id: int, start: datetime, end: datetime, tz: str) -> list[Interval]:
+    worker = db.get(Worker, worker_id)
     rows = list(db.scalars(select(WorkerCalendar).where(
         WorkerCalendar.WorkerID == worker_id, WorkerCalendar.DeleteFlag == false(),
     ).order_by(WorkerCalendar.DayOfWeek, WorkerCalendar.StartTime, WorkerCalendar.WorkerCalendarsID)))
     for row in rows:
         _validate_work_times(row.StartTime, row.EndTime, row.WorkerCalendarsID)
-    # 勤務行の番号を経由せず、本人の全例外休日を直接取得する。
+    # 通常勤務が未登録の作業者は、週表示上の稼働なしとする既存仕様を維持する。
+    if not rows:
+        return []
     exceptions = list(db.scalars(select(WorkerCalendarException).where(
         WorkerCalendarException.WorkerID == worker_id,
     )))
-    # 通常勤務が未登録の作業者は、週表示上の稼働なしとする。
-    return expand_working_time([WorkSpec(row.DayOfWeek, row.StartTime, row.EndTime) for row in rows],
-                               [ExceptionSpec(row.StartAt, row.EndAt) for row in exceptions], start, end, tz)
+    w_work = [WorkSpec(row.DayOfWeek, row.StartTime, row.EndTime) for row in rows]
+    w_excs = [ExceptionSpec(row.StartAt, row.EndAt, bool(row.IsWorking)) for row in exceptions]
+    if worker is None:
+        return expand_working_time(w_work, w_excs, start, end, tz)
+    loc_work, loc_excs = calendar_specs(db, worker.LocationID)
+    # 案A（拠点連動型）で作業者稼働を展開し、拠点が開いている時間帯との積集合を返す。
+    w_intervals = expand_worker_working_time(w_work, loc_excs, w_excs, start, end, tz)
+    if not loc_work:
+        return w_intervals
+    loc_intervals = expand_working_time(loc_work, loc_excs, start, end, tz)
+    return intersect(w_intervals, loc_intervals)
 
 
 # 工程単位・工程区分単位スキルマップ共通の担当可否・優先割当フラグを検証し、担当不可時は優先を自動解除する。
