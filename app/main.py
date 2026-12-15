@@ -9,9 +9,9 @@ from app.routers import board, calendar_schedule, daily_quantity_exceptions, mas
 API_PREFIX = "/api/v1"
 
 app = FastAPI(
-    title="TONOPS-SCH API",
+    title="助っ人くん API",
     version="0.1.0",
-    description="Domain-neutral production / project scheduler (v0.1).",
+    description="生産スケジューリングシステム「助っ人くん」のAPI",
 )
 app.add_middleware(
     CORSMiddleware,

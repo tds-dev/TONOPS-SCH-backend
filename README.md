@@ -8,7 +8,7 @@
 
 > 現行構成（2026-11-13）：旧属性定義・ルールを廃止し、曜日制限を製品工程の4列へ統合。23テーブル・255カラム。工程の曜日・有効状態・適用開始終了日時は画面から登録・更新可能。DBの再作成は[変更内容と手順](docs/DB_SCHEMA_UPDATE_20261113.md)を参照。
 
-# TONOPS-SCH-backend
+# 助っ人くん バックエンド（TONOPS-SCH-backend）
 
 ## 現在の実装範囲（2026-11-24）
 
@@ -18,7 +18,7 @@
 | DB構成 | 全25テーブル・278カラム。`M_ProcessGroups` 追加、`T_Orders` のWBS一意制約撤廃、`T_PlanAssignments` は `ResourceID` / `WorkerID` のどちらか一方以上必須 |
 | 設備（リソース） | 分単位モードで工程の実行候補・同時作業数・拠点共通の稼働時間を計算に使用。`DailyCapacityHours`は保存のみで、計算には未反映 |
 | 作業者 | 本人情報・1日の作業台数上限・通常勤務・例外休日・スキルマップ・オーダー作業者指定を管理し、日単位モードの計算・検証・手動編集・計画ボードへ連携済み |
-| 実績登録画面（`/dispatch`） | 承認済み予定の表示・印刷と`T_Tasks.Status`の開始・完了・取消。実際の開始・終了日時や数量を`T_WorkActuals`へ保存する処理は未実装 |
+| 実績登録画面（`/sukettokun/dispatch`） | 承認済み予定の表示・印刷と`T_Tasks.Status`の開始・完了・取消。実際の開始・終了日時や数量を`T_WorkActuals`へ保存する処理は未実装 |
 | タスク | `TaskID`で識別。`TaskNo`・`IsSummary`・`ProgressPct`・`AttributesJSON`は廃止 |
 
 以下の日付付き変更記録の列数・旧名称は、変更当時の内容。現在の定義はソースと[システム概要](docs/SYSTEM_OVERVIEW.md)を参照する。
@@ -42,7 +42,7 @@
 > 2026-10-30: プログラムとAPIはOrder/Ordersへ改称。DBもT_Orders・OrderID等へ変更される前提で動作する。既存のSYSTEM_OVERVIEW.md等に記載されたJob名は変更前の構成を含む。現行APIは/api/v1/orders。
 
 
-TONOPS-SCH（業種に依存しない生産・プロジェクト生産スケジューラ）のバックエンドです。
+生産スケジューリングシステム「助っ人くん」のバックエンドです。
 REST API（FastAPI）、スケジューリングエンジン（Google OR-Tools CP-SAT）、ソルバーワーカーを含みます。
 
 * フロントエンド: [tds-dev/TONOPS-SCH-frontend](https://github.com/tds-dev/TONOPS-SCH-frontend)
@@ -201,7 +201,7 @@ python -m app.worker
 ### 3.3 フロントエンド
 
 画面を使う場合は [TONOPS-SCH-frontend](https://github.com/tds-dev/TONOPS-SCH-frontend) の README に従って
-`npm start` し、http://localhost:4200 を開きます。
+`npm start` し、http://localhost:4200/sukettokun/ を開きます。
 
 ---
 

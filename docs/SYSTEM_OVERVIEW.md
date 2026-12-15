@@ -7,7 +7,7 @@
 > 2026-11-20：オーダーの担当者を複数登録できるよう、`T_Orders.WorkerID` を削除し、`T_OrderWorkers`（`OrderWorkerID`・`OrderID`・`WorkerID`、監査列なし）へ変更。APIは `workerIds` 配列を使用し、未送信は維持、空配列は全解除。担当者の変更は計画計算へ反映しない。既存DBの構造変更・データ移行は自動実行しない。
 
 > 最新の日時仕様：DBは日本時間の`datetime2(7)`、通常APIは日本時間（`+09:00`）で入出力。ボードは描画用に時差表記なしの日本時間を使用する。DBは再作成して使用する。過去のUTCに関する記録は変更当時の仕様。詳細はバックエンドの`docs/DATETIME_JST.md`を参照。
-# TONOPS-SCH システム概要
+# 助っ人くん（TONOPS-SCH）システム概要
 
 > 2026-11-19：製品の任意コード `M_Product.ProductCode`（NVARCHAR(100)、NULL可）、オーダーの作業者指定（2026-11-20に `T_OrderWorkers` へ変更）、割付の担当作業者 `T_PlanAssignments.WorkerID`（INT、NULL不可）を追加。製品コードとオーダーの作業者指定は画面・APIで保存できるが、作業者指定は計算未連携。割付のWorkerIDは仮データにだけ設定し、通常プログラムでの参照・設定は未実装のため、DB再作成後の自動計算・手動配置・計画コピーによる新規割付保存は必須値不足で失敗する。移行SQLは作成せず、DBは現在の作成SQL・仮データで再作成する。
 
@@ -24,7 +24,7 @@
 
 2026-11-09：製品・工程のDB構成を更新。製品→工程→実行候補の3階層とし、ルート階層・版・既定指定、製品のコード・単位・属性、工程の属性を廃止した。現行の正式なオーダー名・APIは `T_Orders`・`/orders`。
 
-TONOPS-SCH は、業種に依存しない **生産・プロジェクト 生産スケジューラ** です。
+「助っ人くん」は、生産やプロジェクトの計画を作成するスケジューリングシステムです。
 「どの作業を・どのリソース（設備・人・チーム・部屋など）で・いつ行うか」を、
 稼働カレンダー・作業順序・段取り替え・制約ルールを守りながら自動で計画し、計画者が画面で調整・承認します。
 
@@ -64,7 +64,7 @@ TONOPS-SCH は、業種に依存しない **生産・プロジェクト 生産�
 ```mermaid
 flowchart LR
   subgraph Browser["ブラウザ（計画者・現場）"]
-    FE["Angular アプリ<br/>localhost:4200"]
+    FE["助っ人くん（Angular）<br/>localhost:4200/sukettokun/"]
   end
   subgraph Backend["バックエンド（Python）"]
     API["FastAPI<br/>localhost:8000/api/v1"]
@@ -155,7 +155,7 @@ flowchart TD
    保存の前にサーバーで検証し、適用できない変更は元に戻します。手動で動かした作業は固定され、
    その後の **部分再計算** では動かさずに残りを組み直します。
 6. **比較・承認**: マスタ計画と KPI・変更作業を比較し、承認するとマスタ計画になります。
-7. **実績登録（予定表示・状態更新）**: `/dispatch`で承認済みの1日分の予定を確認・印刷し、開始・完了・取消で`T_Tasks.Status`を変更する。実際の開始・終了日時や数量を`T_WorkActuals`へ保存する機能は未実装。
+7. **実績登録（予定表示・状態更新）**: `/sukettokun/dispatch`で承認済みの1日分の予定を確認・印刷し、開始・完了・取消で`T_Tasks.Status`を変更する。実際の開始・終了日時や数量を`T_WorkActuals`へ保存する機能は未実装。
 
 ---
 
@@ -579,18 +579,18 @@ R = 参照、W = 更新。ボード・ダッシュボードの「計算の入力
 
 | 画面（URL） | 主な API | 参照（R） | 更新（W） |
 |---|---|---|---|
-| サイドバーの拠点選択（アプリ名の下） | `GET /locations` | M_Locations | — |
-| ダッシュボード（`/`） | `GET /plans?status=MASTER,DRAFT`、`GET /plans/{id}/kpis`、`GET /plans/{id}/board`、`GET /orders` | T_Plans, T_PlanKpis, T_Orders, T_PlanAssignments, M_Resources, M_ResourceGroups, カレンダー（負荷率の分母） | — |
-| 計画一覧・比較（`/plans`） | `GET /plans`、`GET /calculation-settings`、`POST /plans`、`POST /plans/{id}/copy`、`POST /plans/{id}/discard` | T_Plans, M_CalculationSettings, M_Locations | T_Plans（作成・破棄）。コピー時は T_PlanAssignments / T_PlanKpis / T_PlanViolations も複製 |
-| 計画ボード（`/plans/{id}/board`） | `GET /plans/{id}/board`、`POST …/solve`、`GET /solver-runs/{id}/events`、`POST …/assignments/validate`、`PATCH …/assignments`、`POST …/approve`、`POST …/copy` | T_Plans, T_PlanAssignments, T_Tasks, M_ProductProcesses, M_ProductProcessResources, T_Orders, M_Product, M_Resources, M_ResourceGroups, M_Calendars・M_CalendarExceptions, M_ProductSwitchTimes・M_ProductSwitchRules, M_CalculationSettings, T_PlanKpis, T_PlanViolations, T_SolverRunResult | T_SolverRunResult（計算依頼）、T_PlanAssignments・T_PlanKpis・T_PlanViolations（計算結果・手動編集）、T_Plans（承認・置換）、T_Orders.Status（承認時 OPEN→PLANNED） |
-| 計画比較（`/plans/compare?a=&b=`） | `GET /plans/compare`、`POST …/approve`、`POST …/discard` | T_Plans, T_PlanKpis, T_PlanAssignments, T_Tasks, T_Orders, M_Resources | T_Plans（承認・破棄） |
-| オーダー（`/orders`） | `GET /orders`、`GET /products`、`GET /resources`、`GET /resource-groups`、`GET /orders/{id}/tasks`、`GET /orders/{id}/dependencies`、`POST /orders/{id}/generate-tasks` | T_Orders, M_Product, T_Tasks, M_Resources, M_ResourceGroups, M_ProductProcesses, M_ProductProcessResources（作業条件の組み立て） | T_Tasks（作業生成） |
-| 実績登録（`/dispatch`） | `GET /dispatch?locationId=&date=&resourceGroupId=`、`GET /resource-groups`、`PATCH /tasks/{id}` | T_Plans（MASTER / SUPERSEDED）, T_PlanAssignments, T_Tasks, T_Orders, M_Product, M_Resources, M_ResourceGroups | T_Tasks.Status（開始・完了・取消）のみ。実際の日時・数量は保存しない |
-| リソース（`/resources`） | `/resources`、`/resource-groups` の CRUD、`GET /calendars` | M_Resources, M_ResourceGroups, M_Calendars。削除前に工程設備候補・既存割付などを確認 | M_Resources, M_ResourceGroups |
-| 作業者（`/workers`） | `/workers`、`/worker-calendars`、`/worker-calendar-exceptions`、`/worker-skill-maps`、`GET /workers/{id}/working-time` | M_Workers, M_Locations, M_Product, M_ProductProcesses, M_WorkerCalendars, M_WorkerCalendarExceptions, M_WorkerSkillMap | 本人情報・通常勤務・例外休日・担当可否と日上限を保存 |
-| カレンダー（`/calendars`） | `/calendars`、`/calendar-exceptions` の CRUD、`GET /locations/{id}/working-time` | M_Calendars, M_CalendarExceptions, M_Locations | M_Calendars, M_CalendarExceptions。拠点の参照更新は行わない |
-| 製品・工程（`/products`） | `/products`、`/product-processes`、`/product-process-resources` の CRUD | M_Product, M_ProductProcesses, M_ProductProcessResources, M_Resources, M_ResourceGroups。削除前にオーダー・作業などを確認 | M_Product, M_ProductProcesses, M_ProductProcessResources |
-| 段取り替え（`/rules`） | `/product-switch-times`、`/product-switch-rules` の CRUD | M_ProductSwitchTimes, M_ProductSwitchRules, M_ResourceGroups | M_ProductSwitchTimes, M_ProductSwitchRules |
+| 画面ヘッダーの拠点選択 | `GET /locations` | M_Locations | — |
+| ダッシュボード（`/sukettokun/`） | `GET /plans?status=MASTER,DRAFT`、`GET /plans/{id}/kpis`、`GET /plans/{id}/board`、`GET /orders` | T_Plans, T_PlanKpis, T_Orders, T_PlanAssignments, M_Resources, M_ResourceGroups, カレンダー（負荷率の分母） | — |
+| 計画一覧・比較（`/sukettokun/plans`） | `GET /plans`、`GET /calculation-settings`、`POST /plans`、`POST /plans/{id}/copy`、`POST /plans/{id}/discard` | T_Plans, M_CalculationSettings, M_Locations | T_Plans（作成・破棄）。コピー時は T_PlanAssignments / T_PlanKpis / T_PlanViolations も複製 |
+| 計画ボード（`/sukettokun/plans/{id}/board`） | `GET /plans/{id}/board`、`POST …/solve`、`GET /solver-runs/{id}/events`、`POST …/assignments/validate`、`PATCH …/assignments`、`POST …/approve`、`POST …/copy` | T_Plans, T_PlanAssignments, T_Tasks, M_ProductProcesses, M_ProductProcessResources, T_Orders, M_Product, M_Resources, M_ResourceGroups, M_Calendars・M_CalendarExceptions, M_ProductSwitchTimes・M_ProductSwitchRules, M_CalculationSettings, T_PlanKpis, T_PlanViolations, T_SolverRunResult | T_SolverRunResult（計算依頼）、T_PlanAssignments・T_PlanKpis・T_PlanViolations（計算結果・手動編集）、T_Plans（承認・置換）、T_Orders.Status（承認時 OPEN→PLANNED） |
+| 計画比較（`/sukettokun/plans/compare?a=&b=`） | `GET /plans/compare`、`POST …/approve`、`POST …/discard` | T_Plans, T_PlanKpis, T_PlanAssignments, T_Tasks, T_Orders, M_Resources | T_Plans（承認・破棄） |
+| オーダー（`/sukettokun/orders`） | `GET /orders`、`GET /products`、`GET /resources`、`GET /resource-groups`、`GET /orders/{id}/tasks`、`GET /orders/{id}/dependencies`、`POST /orders/{id}/generate-tasks` | T_Orders, M_Product, T_Tasks, M_Resources, M_ResourceGroups, M_ProductProcesses, M_ProductProcessResources（作業条件の組み立て） | T_Tasks（作業生成） |
+| 実績登録（`/sukettokun/dispatch`） | `GET /dispatch?locationId=&date=&resourceGroupId=`、`GET /resource-groups`、`PATCH /tasks/{id}` | T_Plans（MASTER / SUPERSEDED）, T_PlanAssignments, T_Tasks, T_Orders, M_Product, M_Resources, M_ResourceGroups | T_Tasks.Status（開始・完了・取消）のみ。実際の日時・数量は保存しない |
+| リソース（`/sukettokun/resources`） | `/resources`、`/resource-groups` の CRUD、`GET /calendars` | M_Resources, M_ResourceGroups, M_Calendars。削除前に工程設備候補・既存割付などを確認 | M_Resources, M_ResourceGroups |
+| 作業者（`/sukettokun/workers`） | `/workers`、`/worker-calendars`、`/worker-calendar-exceptions`、`/worker-skill-maps`、`GET /workers/{id}/working-time` | M_Workers, M_Locations, M_Product, M_ProductProcesses, M_WorkerCalendars, M_WorkerCalendarExceptions, M_WorkerSkillMap | 本人情報・通常勤務・例外休日・担当可否と日上限を保存 |
+| カレンダー（`/sukettokun/calendars`） | `/calendars`、`/calendar-exceptions` の CRUD、`GET /locations/{id}/working-time` | M_Calendars, M_CalendarExceptions, M_Locations | M_Calendars, M_CalendarExceptions。拠点の参照更新は行わない |
+| 製品・工程（`/sukettokun/products`） | `/products`、`/product-processes`、`/product-process-resources` の CRUD | M_Product, M_ProductProcesses, M_ProductProcessResources, M_Resources, M_ResourceGroups。削除前にオーダー・作業などを確認 | M_Product, M_ProductProcesses, M_ProductProcessResources |
+| 段取り替え（`/sukettokun/rules`） | `/product-switch-times`、`/product-switch-rules` の CRUD | M_ProductSwitchTimes, M_ProductSwitchRules, M_ResourceGroups | M_ProductSwitchTimes, M_ProductSwitchRules |
 
 **画面で使っていないテーブル**: T_WorkActuals（今後）。
 
