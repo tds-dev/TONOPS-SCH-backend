@@ -297,6 +297,8 @@ class ProductProcess(AuditMixin, Base):
     ProcessName = Column(String(100), nullable=False)
     # 日単位計算で同一作業者・日上限集計の単位に使う工程区分。未指定は単独区分扱い。
     ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=True)
+    # タスクの必要役割の初期値。工程で決まらない場合は未設定。
+    DefaultWorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
     # 準備・固定・数量当たりの作業時間は未設定（日単位計算など）でNULLを許可する。
     SetupMinutes = Column(Integer, nullable=True)
     FixedMinutes = Column(Integer, nullable=True)
@@ -370,6 +372,24 @@ class ProductProcessGroupResource(AuditMixin, Base):
 
 
 # ---------------------------------------------------------------- 作業者
+class WorkerRole(AuditMixin, SoftDeleteMixin, Base):
+    """拠点ごとの役割。論理削除済みの名称は再登録できる。"""
+
+    __tablename__ = "M_WorkerRoles"
+    __table_args__ = (
+        Index(
+            "UX_M_WorkerRoles_ActiveName", "LocationID", "WorkerRoleName", unique=True,
+            mssql_where=text("[DeleteFlag] = 0"), sqlite_where=text("DeleteFlag = 0"),
+        ),
+    )
+    # 同じ役割名でも拠点ごとに独立して管理する。
+    WorkerRoleID = Column(Integer, primary_key=True, autoincrement=True)
+    LocationID = Column(Integer, ForeignKey("M_Locations.LocationID"), nullable=False)
+    WorkerRoleName = Column(String(100), nullable=False)
+    SortOrder = Column(Integer, nullable=False, default=1, server_default=text("1"))
+    Remarks = Column(String(500), nullable=True)
+
+
 class Worker(SoftDeleteMixin, Base):
     """作業者本人の情報と、日単位計算で使う1日の作業台数上限を保持する。"""
 
@@ -382,6 +402,8 @@ class Worker(SoftDeleteMixin, Base):
     LocationID = Column(Integer, ForeignKey("M_Locations.LocationID"), nullable=False)
     # 作業者名、日単位計算の1日作業台数上限（NULLは上限なし）、管理上の補足。
     WorkerName = Column(String(100), nullable=False)
+    # 役割を使わない拠点では未設定のまま保持する。
+    WorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
     MaxDailyQuantity = Column(Numeric(18, 3), nullable=True)
     Remarks = Column(String(500), nullable=True)
 

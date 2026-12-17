@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -122,6 +123,9 @@ class Task(AuditMixin, Base):
     OrderID = Column(Integer, ForeignKey("T_Orders.OrderID"), nullable=False)
     # タスク生成元の製品工程。生成済みのタスクと工程の対応を保持する。
     ProductProcessID = Column(Integer, ForeignKey("M_ProductProcesses.ProductProcessID"), nullable=True)
+    # 工程の初期値と区別し、オーダーごとに必要な役割と個別変更の有無を保持する。
+    RequiredWorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
+    IsWorkerRoleOverridden = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     # 生成時点の名称・表示順。計算上の工程順序は製品マスタを参照する。
     TaskName = Column(String(200), nullable=False)
     Sequence = Column(Integer, nullable=False, default=0)

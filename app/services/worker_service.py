@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.masters import Location, Worker
-from app.services.product_validation import _name, _value
+from app.services.product_validation import _name, _value, validate_worker_role
 from app.services.worker_process_service import add_process_skill_maps
 
 
@@ -49,6 +49,7 @@ def save_worker(db: Session, original: Worker | None, values: dict[str, Any], _u
     location = db.get(Location, location_id) if location_id is not None else None
     if location is None or location.DeleteFlag:
         raise HTTPException(422, "有効な拠点を指定してください。")
+    validate_worker_role(db, location_id, values.get("WorkerRoleID"))
     if "DeleteFlag" in values and values["DeleteFlag"] is not False:
         raise HTTPException(422, "作業者を削除するときは削除操作を使ってください。")
     # 1日の作業台数上限はNULL（上限なし）または正の数量（小数第3位まで）とする。

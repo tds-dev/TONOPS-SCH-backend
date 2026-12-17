@@ -28,6 +28,7 @@ from app.services.resource_order_service import (
 )
 from app.services.product_process_service import delete_product_process, save_product_process
 from app.services.process_group_service import delete_process_group, save_process_group
+from app.services.worker_role_service import delete_worker_role, save_worker_role, worker_role_scope
 from app.services.worker_service import delete_worker, save_worker
 from app.services.worker_settings_service import (
     copy_location_calendar,
@@ -60,7 +61,11 @@ routers = [
                 write_handler=save_resource_group, delete_handler=delete_resource_group),
     crud_router(m.Resource, "/resources", "Resources", order_by="SortOrder",
                 write_handler=save_resource, delete_handler=delete_resource),
-    # 作業者は監査列を持たないため、既存の5列に合わせた専用保存・論理削除を使う。
+    # 日単位計算の拠点の役割を表示順に返し、利用中の役割の削除を防ぐ。
+    crud_router(m.WorkerRole, "/worker-roles", "Workers", order_by="SortOrder",
+                write_handler=save_worker_role, delete_handler=delete_worker_role,
+                scope_condition=worker_role_scope()),
+    # 作業者は監査列を持たないため、専用の保存・論理削除を使う。
     crud_router(m.Worker, "/workers", "Workers", order_by="WorkerID",
                 write_handler=save_worker, delete_handler=delete_worker),
     # 通常稼働時間と担当工程は、作業者ごとの設定として保存する。

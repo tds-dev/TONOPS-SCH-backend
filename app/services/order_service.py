@@ -37,6 +37,8 @@ def _create_tasks_for_processes(
         task = Task(
             OrderID=order.OrderID,
             ProductProcessID=process.ProductProcessID,
+            # 工程の役割は生成時点で複写し、後日のマスタ変更を既存タスクへ波及させない。
+            RequiredWorkerRoleID=process.DefaultWorkerRoleID,
             TaskName=process.ProcessName,
             Sequence=seq,
             Status="NOT_STARTED",

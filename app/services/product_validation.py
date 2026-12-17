@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.masters import (
     Location, ProcessGroup, Product, ProductProcess, ProductProcessGroupResource, Resource, ResourceGroup,
+    WorkerRole,
 )
 
 
@@ -64,6 +65,18 @@ def validate_product_write(db: Session, original: Product | None, values: dict[s
         raise HTTPException(409, "同じ拠点で製品名が登録済みです。別の名称を入力してください。")
 
 
+def validate_worker_role(db: Session, location_id: int, role_id: int | None) -> None:
+    """作業者と製品工程で共通の役割参照を確認する。未指定や選択解除は許可する。"""
+    if role_id is None:
+        return
+    role = db.get(WorkerRole, role_id)
+    if role is None or role.DeleteFlag or role.LocationID != location_id:
+        raise HTTPException(422, "同じ拠点の有効な役割を指定してください。")
+    location = db.get(Location, location_id)
+    if location is None or location.DeleteFlag or location.LocationTimeUnit != "DAY":
+        raise HTTPException(422, "役割は日単位計算の拠点でのみ設定できます。")
+
+
 # 製品工程の名称、順序、作業時間、待ち時間と製品参照を確認する。
 def validate_product_process_write(db: Session, original: ProductProcess | None, values: dict[str, Any]) -> None:
     _name(original, values, "ProcessName", "工程名")
@@ -75,6 +88,7 @@ def validate_product_process_write(db: Session, original: ProductProcess | None,
     product = db.get(Product, product_id) if product_id is not None else None
     if product is None or product.DeleteFlag:
         raise HTTPException(422, "有効な製品を指定してください。")
+    validate_worker_role(db, product.LocationID, values.get("DefaultWorkerRoleID"))
     # 工程区分が指定された場合は、製品と同じ拠点の有効な工程区分であることを確認する。
     process_group_id = _value(original, values, "ProcessGroupID")
     if process_group_id is not None:

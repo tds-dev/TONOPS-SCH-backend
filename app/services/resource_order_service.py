@@ -1,15 +1,15 @@
-"""リソース・リソースグループの表示順を1始まりの連番で保存・並べ替えする処理。"""
+"""拠点ごとのマスタの表示順を1始まりの連番で保存・並べ替えする処理。"""
 from typing import Any, TypeVar
 
 from fastapi import HTTPException
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import Location, ProcessGroup, ProductProcessGroupResource, Resource, ResourceGroup
+from app.models.masters import Location, ProcessGroup, ProductProcessGroupResource, Resource, ResourceGroup, WorkerRole
 from app.services.calendar_service import validate_resource_location_write
 
-# リソース・リソースグループ・工程区分の共通並び替え対象。
-OrderedMaster = TypeVar("OrderedMaster", Resource, ResourceGroup, ProcessGroup)
+# リソース・リソースグループ・工程区分・役割の共通並び替え対象。
+OrderedMaster = TypeVar("OrderedMaster", Resource, ResourceGroup, ProcessGroup, WorkerRole)
 
 
 # 同じ拠点の更新を直列化し、削除されていない対象行を現在の表示順で取得する。
@@ -49,7 +49,7 @@ def _assign_sort_orders(rows: list[OrderedMaster], user: str, start: int = 1) ->
             row.UpdatedBy = user
 
 
-# リソースまたはリソースグループの追加・更新を行い、表示順を1始まりの連番へ揃える。
+# 拠点別マスタの追加・更新を行い、表示順を1始まりの連番へ揃える。
 def _save_ordered(
     db: Session,
     model: type[OrderedMaster],

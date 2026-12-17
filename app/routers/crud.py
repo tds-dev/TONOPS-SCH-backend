@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import false, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.db import get_db
 from app.routers.deps import current_user
@@ -53,6 +54,8 @@ def crud_router(
     delete_handler: Callable[[Session, Any, str], None] | None = None,
     filter_list: Callable[[Any, Request], Any] | None = None,
     schema_types: tuple[type[ApiModel], type[ApiModel], type[ApiModel]] | None = None,
+    # 特定拠点専用のマスタで一覧とID指定の参照範囲を揃える。
+    scope_condition: ColumnElement[bool] | None = None,
 ) -> APIRouter:
     # 関連テーブルも一括保存する場合だけ、専用の入出力型を使う。
     Read, Create, Update = schema_types if schema_types is not None else schemas_for(model)
@@ -64,7 +67,10 @@ def crud_router(
 
     # 対象レコードが存在し、論理削除されていないことを確認する。
     def get_or_404(db: Session, obj_id: int):
-        obj = db.get(model, obj_id)
+        if scope_condition is None:
+            obj = db.get(model, obj_id)
+        else:
+            obj = db.scalar(select(model).where(pk == obj_id, scope_condition))
         if obj is None or (has_delete_flag and obj.DeleteFlag):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"{model.__name__} {obj_id} not found")
         return obj
@@ -88,6 +94,8 @@ def crud_router(
     @router.get("", response_model=list[Read])
     def list_records(request: Request, db: Session = Depends(get_db)):
         stmt = select(model)
+        if scope_condition is not None:
+            stmt = stmt.where(scope_condition)
         params = request.query_params
         for key, value in params.items():
             col = columns.get(key)
