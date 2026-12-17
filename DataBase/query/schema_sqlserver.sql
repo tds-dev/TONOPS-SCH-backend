@@ -1,3 +1,4 @@
+-- 2026-12-17: 拠点別の役割マスタと、作業者・製品工程・タスクの任意の役割を追加。
 -- 2026-12-14: M_CalendarExceptions・M_WorkerCalendarExceptionsに例外稼働日・休日を区別するIsWorking（0=休日、1=稼働日）を追加。
 -- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap、教育向け優先割当IsPriorityを含む）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可、M_ResourceGroups・M_Resourcesに対象工程区分（ProcessGroupID）、M_ProductProcesses.IsInspectionReportTargetFlagとT_Orders.InspectionReportDeadLine（検査成績書納期）を追加。
 -- 2026-11-26: M_Resources.CapacityをNULL許可とし、M_Resources.DailyCapacityQuantityとM_ProductProcesses.MaxHolidaysAfterを反映。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名。T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除。
@@ -146,15 +147,38 @@ CREATE TABLE [M_Product] (
 );
 GO
 
+CREATE TABLE [M_WorkerRoles] (
+	[WorkerRoleID] INTEGER NOT NULL IDENTITY,
+	[LocationID] INTEGER NOT NULL,
+	[WorkerRoleName] NVARCHAR(100) NOT NULL,
+	[SortOrder] INTEGER NOT NULL DEFAULT 1,
+	[Remarks] NVARCHAR(500) NULL,
+	[CreatedAt] DATETIME2(7) NOT NULL,
+	[CreatedBy] NVARCHAR(254) NULL,
+	[UpdatedAt] DATETIME2(7) NULL,
+	[UpdatedBy] NVARCHAR(254) NULL,
+	[DeleteFlag] BIT NOT NULL,
+	CONSTRAINT [PK_M_WorkerRoles] PRIMARY KEY ([WorkerRoleID]),
+	CONSTRAINT [FK_M_WorkerRoles_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
+);
+GO
+
+-- 拠点内の有効な役割名だけを一意にする。
+CREATE UNIQUE INDEX [UX_M_WorkerRoles_ActiveName]
+	ON [M_WorkerRoles] ([LocationID], [WorkerRoleName]) WHERE [DeleteFlag] = 0;
+GO
+
 CREATE TABLE [M_Workers] (
 	[WorkerID] INTEGER NOT NULL IDENTITY, 
 	[LocationID] INTEGER NOT NULL, 
 	[WorkerName] NVARCHAR(100) NOT NULL, 
+	[WorkerRoleID] INTEGER NULL,
 	[MaxDailyQuantity] NUMERIC(18, 3) NULL, 
 	[Remarks] NVARCHAR(500) NULL, 
 	[DeleteFlag] BIT NOT NULL, 
 	CONSTRAINT [PK_M_Workers] PRIMARY KEY ([WorkerID]), 
 	CONSTRAINT [CK_M_Workers_MaxDailyQuantity] CHECK (MaxDailyQuantity IS NULL OR MaxDailyQuantity > 0), 
+	CONSTRAINT [FK_M_Workers_WorkerRoleID_M_WorkerRoles] FOREIGN KEY([WorkerRoleID]) REFERENCES [M_WorkerRoles] ([WorkerRoleID]),
 	CONSTRAINT [FK_M_Workers_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
 );
 GO
@@ -273,6 +297,7 @@ CREATE TABLE [M_ProductProcesses] (
 	[SequenceNumber] INTEGER NOT NULL, 
 	[ProcessName] NVARCHAR(100) NOT NULL, 
 	[ProcessGroupID] INTEGER NULL, 
+	[DefaultWorkerRoleID] INTEGER NULL,
 	-- 作業時間は工程共通。日単位計算では不要のためNULLを許可し、設備候補には複製しない。
 	[SetupMinutes] INTEGER NULL, 
 	[FixedMinutes] INTEGER NULL, 
@@ -303,6 +328,7 @@ CREATE TABLE [M_ProductProcesses] (
 	CONSTRAINT [CK_M_ProductProcesses_LagDaysRange] CHECK (MaxLagDays IS NULL OR MaxLagDays >= MinLagDays), 
 	CONSTRAINT [CK_M_ProductProcesses_MaxHolidaysAfter] CHECK (MaxHolidaysAfter IS NULL OR MaxHolidaysAfter >= 0), 
 	CONSTRAINT [CK_M_ProductProcesses_WeekdayRestrictionPeriod] CHECK (WeekdayRestrictionStartAt IS NULL OR WeekdayRestrictionEndAt IS NULL OR WeekdayRestrictionStartAt <= WeekdayRestrictionEndAt), 
+	CONSTRAINT [FK_M_ProductProcesses_DefaultWorkerRoleID_M_WorkerRoles] FOREIGN KEY([DefaultWorkerRoleID]) REFERENCES [M_WorkerRoles] ([WorkerRoleID]),
 	CONSTRAINT [FK_M_ProductProcesses_ProductID_M_Product] FOREIGN KEY([ProductID]) REFERENCES [M_Product] ([ProductID]) ON DELETE CASCADE, 
 	CONSTRAINT [FK_M_ProductProcesses_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])
 );
@@ -521,6 +547,8 @@ CREATE TABLE [T_Tasks] (
 	[TaskID] INTEGER NOT NULL IDENTITY, 
 	[OrderID] INTEGER NOT NULL, 
 	[ProductProcessID] INTEGER NULL, 
+	[RequiredWorkerRoleID] INTEGER NULL,
+	[IsWorkerRoleOverridden] BIT NOT NULL DEFAULT 0,
 	[TaskName] NVARCHAR(200) NOT NULL, 
 	[Sequence] INTEGER NOT NULL, 
 	[EarliestStartAt] DATETIME2(7) NULL, 
@@ -532,6 +560,7 @@ CREATE TABLE [T_Tasks] (
 	[UpdatedBy] NVARCHAR(254) NULL, 
 	CONSTRAINT [PK_T_Tasks] PRIMARY KEY ([TaskID]), 
 	CONSTRAINT [CK_T_Tasks_Status] CHECK (Status IN ('NOT_STARTED','IN_PROGRESS','DONE','CANCELLED')), 
+	CONSTRAINT [FK_T_Tasks_RequiredWorkerRoleID_M_WorkerRoles] FOREIGN KEY([RequiredWorkerRoleID]) REFERENCES [M_WorkerRoles] ([WorkerRoleID]),
 	CONSTRAINT [FK_T_Tasks_OrderID_T_Orders] FOREIGN KEY([OrderID]) REFERENCES [T_Orders] ([OrderID]), 
 	CONSTRAINT [FK_T_Tasks_ProductProcessID_M_ProductProcesses] FOREIGN KEY([ProductProcessID]) REFERENCES [M_ProductProcesses] ([ProductProcessID])
 );

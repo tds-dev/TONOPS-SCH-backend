@@ -7,10 +7,10 @@ DB新規作成・テーブル作成・デモデータ登録実行方法
 Set-Location -LiteralPath 'C:\Users\taisei_fujita\Desktop\TONOPS-SCH-backend\TONOPS-SCH-backend'
 
 2.初期設定スクリプトを実行。
-python -m DataBase_Sensing.setup_sensing_database
+python -m DataBase.setup_database
 
 --------------------------------------------------------------------------------------------------------------
-DataBase_Sensing配下のDB（TONOPS-SCH）・テーブル作成とデモデータ登録を行う初期設定用プログラム。
+共通DB（TONOPS-SCH）・テーブル作成とデモデータ登録を行う初期設定用プログラム。
 製品・工程・実行候補をM_Product・M_ProductProcesses・M_ProductProcessResourcesへ登録する。
 日単位の設備候補はM_ProductProcessGroupResources、リソース・リソースグループの対象工程区分はM_Resources・M_ResourceGroups.ProcessGroupID、作業者スキルマップ（担当可否・教育向け優先割当IsPriority）はM_WorkerProcessGroupSkillMapへ製品×工程区分で保存する。検査成績書納期はT_Orders.InspectionReportDeadLine、対象工程フラグはM_ProductProcesses.IsInspectionReportTargetFlagで管理する。
 既存DBの設備候補移行にはquery/add_product_process_group_resources_sqlserver.sqlを使用する。
@@ -23,11 +23,11 @@ DataBase_Sensing配下のDB（TONOPS-SCH）・テーブル作成とデモデー�
 2026-11-26: M_Resources.CapacityをNULL許可（初期値NULL・仮データはすべてNULL）へ変更し、M_Resources.DailyCapacityQuantity（int・NULL許可・初期値NULL）とM_ProductProcesses.MaxHolidaysAfter（int・NULL許可・初期値NULL）をモデル・DBクエリ・仮データへ反映した。M_WorkerSkillMap.MaxDailyQuantityをMaxDailyProcessQuantityへ改名し、T_Plans.RowVer・T_PlanAssignments.Units・T_PlanAssignments.RowVerを削除した。
 オーダーの複数作業者指定はT_OrderWorkers（OrderWorkerID・OrderID・WorkerIDの3列）に保存し、計画計算への反映は後続フェーズで行う。
 
-バックエンドのルートで python -m DataBase_Sensing.setup_sensing_database を実行する。
+バックエンドのルートで python -m DataBase.setup_database を実行する。
 SQL Server接続時は .env の DATABASE_URL のDB名にかかわらず、対象DBを TONOPS-SCH に固定して作成・接続する。
 テーブルはモデルから作成し、SQL Serverの初期データはquery/seed_demo_sqlserver.sqlを実行して登録する。
-SQLファイル内のUSEは除き、アプリの接続設定で指定したDBへ登録する。
-LocationID=1にセンシング（12月分割付試験データ）、LocationID=2にパン工場（分単位マスタデータのみ。トランザクションデータは登録しない）を登録する。
+SQLファイル内のUSEは除き、共通DB（TONOPS-SCH）へ登録する。
+LocationID=1にセンシング、2に先端半導体MIテクノロジー（日単位・計算設定2件・役割7件・作業者2名・工程区分3件・2製品6工程・2案件6タスク）、3にパン工場を登録する。
 拠点はLocationモデルを使い、M_LocationsとLocationID等の定義で作成・登録する。
 計算実行の保存先は、SolverRunモデルのT_SolverRunResultとして作成する。
 タスクの設備候補・前後関係の複製テーブルは作らず、製品工程から利用時に組み立てる。
@@ -38,8 +38,8 @@ LocationID=1にセンシング（12月分割付試験データ）、LocationID=2
 両計画は2026-11-16 06:00～2026-11-21 06:00の5日間とし、比較撮影用の割付39件・評価値14件も登録する。
 新規テーブルには、同じ拠点内で計画名を重複させない現在のモデル定義を適用する。
 タスクは作業番号・集約指定・進捗率・属性の列を持たず、TaskIDで識別する。
-SQL Serverでは拠点が1件でも登録済みの場合、仮データ登録をスキップして既存データを保持する。
-既存DBへの不足データ追加やテーブル変更は行わず、全データの再登録にはDBを再作成する。
+SQL Serverの通常実行では拠点が1件でも登録済みなら仮データ登録をスキップする。
+既存の共通DBにMIの仮データだけを反映する場合は python -m DataBase.setup_database --update-mi を実行する。
 SQLite用の従来のパン工場データ登録はapp/services/demo_seed.pyを使用する。
 勤務時間はM_Calendarsへ直接登録し、組織・カレンダーパターンは作成しない。
 作業者3人・全工程リンク54件・勤務36件・例外休日1件も作成する。作業者の画面・APIは実装済みで、計算連携は行わない。
@@ -122,18 +122,26 @@ def connection_help(url: URL, exc: DBAPIError) -> str:
     return "\n".join(lines)
 
 
-def seed_sqlserver(target_engine: Engine) -> None:
-    """手動登録と同じSQLから、センシング（LocationID=1）とパン工場（LocationID=2）の初期データを登録する。"""
+def seed_sqlserver(target_engine: Engine, *, update_mi: bool = False) -> None:
+    """共通SQLで全拠点の初期登録、または既存DBへのMIデータの反映を行う。"""
     # 実行ディレクトリに依存せず、初期設定スクリプトと同じフォルダのSQLを読む。
     seed_path = Path(__file__).resolve().parent / "query" / "seed_demo_sqlserver.sql"
     script = seed_path.read_text(encoding="utf-8-sig")
     # USEによる別DBへの切替を除き、SSMS専用のGOも取り除いて一つのバッチとして実行する。
     script = re.sub(r"(?im)^[ \t]*USE[ \t]+\[TONOPS-SCH\];[ \t]*\r?$", "", script)
     script = re.sub(r"(?im)^[ \t]*GO[ \t]*\r?$", "", script)
+    # SSMS用の既定値に左右されないよう、コマンドの指定を共通SQLのモードに反映する。
+    script, count = re.subn(
+        r"(?im)^DECLARE @UpdateMiOnly bit = [01];$",
+        f"DECLARE @UpdateMiOnly bit = {int(update_mi)};",
+        script,
+    )
+    if count != 1:
+        raise SystemExit("seed_demo_sqlserver.sql の @UpdateMiOnly 宣言を確認してください。")
     # 登録SQL自身がトランザクションを管理するため、ドライバー側の自動開始を無効にする。
     with target_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        if connection.scalar(select(Location.LocationID).limit(1)) is not None:
-            print("既存データがあるため、仮データの追加・変更を行いませんでした。全件再登録にはDBを再作成してください。")
+        if not update_mi and connection.scalar(select(Location.LocationID).limit(1)) is not None:
+            print("登録済みの拠点があるため初期登録をスキップしました。MIだけの更新には --update-mi を指定してください。")
             return
         cursor = connection.connection.cursor()
         try:
@@ -143,20 +151,25 @@ def seed_sqlserver(target_engine: Engine) -> None:
                 pass
         finally:
             cursor.close()
-    print("DBの作成・仮データ挿入が完了しました。")
+    print("MIの仮データの反映が完了しました。" if update_mi else "DBの作成・仮データ挿入が完了しました。")
 
 
-def setup_database() -> None:
-    """DB・テーブルを作成し、SQL Serverでは共通SQLから全仮データを登録する。"""
+def setup_database(*, update_mi: bool = False) -> None:
+    """通常はDBを初期化し、MI更新時は既存のSQL Serverのデータだけを扱う。"""
     target_url = resolve_target_url(TARGET_DATABASE_NAME)
-    ensure_database(target_url)
+    # 更新先の間違いで空のDBを新規作成したり、SQLiteのデモを投入したりしない。
+    if update_mi and not target_url.drivername.startswith("mssql"):
+        raise SystemExit("--update-mi はSQL Serverの共通DB専用です。")
+    if not update_mi:
+        ensure_database(target_url)
     # 対象DB（TONOPS-SCH）専用のエンジンを作成し、.envの接続先DB名と独立して初期化する。
     target_engine = make_engine(target_url.render_as_string(hide_password=False))
     try:
-        # 現在のモデル定義でテーブルを作成する。DB構成を変更した場合は、DBを削除してから実行する。
-        Base.metadata.create_all(target_engine)
+        # MIデータだけの更新では、既存のテーブル構成を変更しない。
+        if not update_mi:
+            Base.metadata.create_all(target_engine)
         if target_engine.dialect.name == "mssql":
-            seed_sqlserver(target_engine)
+            seed_sqlserver(target_engine, update_mi=update_mi)
             return
         # SQLite接続では、従来のPythonデモ登録を維持する。
         session_factory = sessionmaker(bind=target_engine, autoflush=False, expire_on_commit=False)
@@ -179,10 +192,15 @@ def setup_database() -> None:
 def main() -> None:
     """コマンドから初期設定を実行し、完了メッセージだけを表示する。"""
     # 未定義のオプションで誤って実行しないよう、引数を確認する。
-    parser = argparse.ArgumentParser(prog="python -m DataBase_Sensing.setup_sensing_database", description=__doc__)
-    parser.parse_args()
-    setup_database()
-    print("DBの初期設定が完了しました。")
+    parser = argparse.ArgumentParser(prog="python -m DataBase.setup_database", description=__doc__)
+    parser.add_argument(
+        "--update-mi", action="store_true",
+        help="既存の共通DBで旧拠点名MIを先端半導体MIテクノロジーに変更し、計算設定を含むMIの仮データを補う。",
+    )
+    args = parser.parse_args()
+    setup_database(update_mi=args.update_mi)
+    if not args.update_mi:
+        print("DBの初期設定が完了しました。")
 
 
 if __name__ == "__main__":
