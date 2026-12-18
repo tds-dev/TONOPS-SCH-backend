@@ -46,7 +46,7 @@ from app.models.transactions import (
 from app.services.calendar_service import calendar_specs
 from app.services.process_group_resource_service import load_process_group_resources
 from app.services.product_validation import validate_weekday_settings
-from app.services.task_conditions import TaskWeekdayRestriction
+from app.services.task_conditions import TaskWeekdayRestriction, generated_process_ids
 from app.services.worktime import (
     ExceptionSpec,
     Interval,
@@ -368,31 +368,21 @@ def build_day_problem(
         if calculation_inputs is not None:
             calculation_inputs.record_rows(o.worker_links)
 
-    task_filter = (
-        Task.OrderID.in_(select(Order.OrderID).where(*order_filter)),
-        Task.Status.notin_(["DONE", "CANCELLED"]),
-    )
-    task_rows = db.scalars(select(Task).where(*task_filter).order_by(Task.OrderID, Task.Sequence, Task.TaskID)).all()
+    # 完了・取消はオーダー単位で判定し、対象オーダーの全工程を計算へ渡す。
+    task_filter = Task.OrderID.in_(select(Order.OrderID).where(*order_filter))
+    task_rows = db.scalars(select(Task).where(task_filter).order_by(Task.OrderID, Task.Sequence, Task.TaskID)).all()
     if calculation_inputs is not None:
         calculation_inputs.record_rows(order_rows)
         calculation_inputs.record_rows(products.values())
         calculation_inputs.record_rows(processes.values())
         calculation_inputs.record_rows(task_rows)
 
-    # 製品工程の未生成チェック（分単位モードと同じく、既にタスクが1件以上生成されているオーダーのみ対象にする）
-    order_ids_with_tasks = {t.OrderID for t in task_rows}
-    generated: dict[int, set[int]] = {}
-    for batch in chunks(order_ids_with_tasks):
-        for oid, ppid in db.execute(
-            select(Task.OrderID, Task.ProductProcessID).where(
-                Task.OrderID.in_(batch), Task.ProductProcessID.is_not(None)
-            )
-        ):
-            generated.setdefault(oid, set()).add(ppid)
+    # 手動タスクだけのオーダーには、まだ工程を展開していない製品があってもよい。
+    generated = generated_process_ids(task_rows)
     if calculation_inputs is not None:
         calculation_inputs.details["generated_product_process_ids_by_order"] = generated
     missing_errors: list[str] = []
-    for oid in sorted(order_ids_with_tasks):
+    for oid in sorted(generated):
         dorder = orders.get(oid)
         if dorder is None:
             continue
@@ -402,7 +392,7 @@ def build_day_problem(
         ]
         if missing:
             missing_errors.append(
-                f"{dorder.no}: 未生成の工程があります（{'、'.join(missing)}）。タスク生成を確認してください。"
+                f"{dorder.no}: 未生成の工程があります（{'、'.join(missing)}）。製品マスタの工程とオーダーのタスクを確認してください。"
             )
     if missing_errors:
         raise HTTPException(422, " ".join(missing_errors))
@@ -567,9 +557,13 @@ def build_day_problem(
             else None
         )
         # 検査成績書納期がある場合、対象工程（校正）以前は前倒しシフトし、それ以降の工程は出荷日基準を維持する。
+        deadline_idx = None
         report_info = order_report_plan.get(t.OrderID)
         if report_info is not None and pp is not None:
             target_seq, shift_days, report_target_idx = report_info
+            # 対象工程の完了期限は検査成績書納期の1稼働日前とする。
+            if pp.IsInspectionReportTargetFlag:
+                deadline_idx = report_target_idx
             if seq <= target_seq:
                 if std_day_idx is not None and shift_days > 0:
                     std_day_idx = std_day_idx - shift_days
@@ -583,9 +577,15 @@ def build_day_problem(
         # リソースの1日上限消費も作業者と同じく、区分先頭工程かつ日上限除外製品以外・数量>0のみ対象にする。
         counts_res_cap = counts_cap and requires_res
 
-        # 実行可能作業者はスキルマップから抽出し、オーダー指定作業者と重なりがあればそこへ絞り込む。
-        candidates = list(skill_workers.get(pp.ProductProcessID, [])) if pp else []
-        if dorder.preferred_worker_ids and candidates:
+        # 工程のない手動タスクはスキルマップを参照できないため、同じ拠点の役割から配置先を選ぶ。
+        if t.ProductProcessID is None:
+            candidates = [
+                w.WorkerID for w in worker_rows
+                if t.RequiredWorkerRoleID is None or w.WorkerRoleID == t.RequiredWorkerRoleID
+            ]
+        else:
+            candidates = list(skill_workers.get(t.ProductProcessID, []))
+        if pp is not None and dorder.preferred_worker_ids and candidates:
             narrowed = [wid for wid in candidates if wid in dorder.preferred_worker_ids]
             if narrowed:
                 candidates = narrowed
@@ -600,20 +600,6 @@ def build_day_problem(
                 start_at=pp.WeekdayRestrictionStartAt,
                 end_at=pp.WeekdayRestrictionEndAt,
             ).allowed_at(start)
-
-        release_idx = order_release_idx.get(t.OrderID, 0)
-        if t.EarliestStartAt is not None:
-            release_idx = max(release_idx, _ceil_working_idx(t.EarliestStartAt.date(), ext_dates, date_to_ext))
-
-        deadline_idx = (
-            _floor_working_idx(t.DeadlineAt.date(), ext_dates, date_to_ext)
-            if t.DeadlineAt is not None
-            else None
-        )
-        # 検査成績書の完了対象工程（校正など）には、検査成績書納期−1稼働日の完了期限を課す。
-        if report_info is not None and pp is not None and pp.IsInspectionReportTargetFlag:
-            _, _, report_target_idx = report_info
-            deadline_idx = report_target_idx if deadline_idx is None else min(deadline_idx, report_target_idx)
 
         # 実行可能作業者のうち、この製品×工程区分で優先割当（教育）が有効な作業者を抽出する。
         prio_ids = (
@@ -639,7 +625,7 @@ def build_day_problem(
             priority_worker_ids=prio_ids,
             requires_resource=requires_res,
             eligible_resource_ids=list(process_resources.get(pp.ProductProcessID, [])) if pp is not None else [],
-            release_day_idx=release_idx,
+            release_day_idx=order_release_idx.get(t.OrderID, 0),
             allowed_weekdays=allowed_weekdays,
             max_holidays_after=int(pp.MaxHolidaysAfter) if pp is not None and pp.MaxHolidaysAfter is not None else None,
             deadline_day_idx=deadline_idx,
@@ -653,7 +639,8 @@ def build_day_problem(
             e_idx = date_to_ext.get(end_d)
             if s_idx is not None and e_idx is not None and e_idx >= s_idx:
                 pos = DayLock(prev.WorkerID, s_idx, e_idx, resource_id=prev.ResourceID)
-                if prev.IsLocked:
+                # 手動タスクはユーザーの配置を再計算で移動・消去しない。
+                if prev.IsLocked or t.ProductProcessID is None:
                     dtask.lock = pos
                 elif 0 <= s_idx < len(working_days):
                     dtask.hint = pos

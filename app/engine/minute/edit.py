@@ -81,6 +81,9 @@ def apply_changes(
             del by_task[c.task_id]
             continue
 
+        if task is not None and task.product_process_id is None and c.resource_id is not None and c.resource_id not in problem.resources:
+            errors.append(f"{name} の配置先は同じ計画のリソースから選んでください")
+            continue
         moving = c.resource_id is not None or c.start is not None or c.end is not None
         if cur is None:
             # 未割付タスクをボードに配置

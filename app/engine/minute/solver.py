@@ -95,7 +95,10 @@ def _add_tasks(ctx: BuildContext) -> None:
             m.Add(sum(ov.presence for ov in tv.options) == sched)
         else:
             m.Add(sched == 0)
-            ctx.notes.append(f"task {t.id}: no usable resource option")
+            ctx.notes.append(
+                f"{t.name} は計画ボードで手動配置してください。"
+                if t.product_process_id is None else f"task {t.id}: no usable resource option"
+            )
         if t.hint is not None:
             m.AddHint(s, t.hint.start)
             m.AddHint(sched, 1)
@@ -206,12 +209,6 @@ def _add_objective(ctx: BuildContext) -> None:
             late = m.NewIntVar(0, HM + abs(order.due), f"late{order_id}")
             m.Add(late >= order_end - order.due)
             ctx.add_penalty(late, late_w * priority_factor(order.priority) // 10)
-
-    for tv in ctx.task_vars.values():
-        if tv.task.deadline is not None:
-            tl = m.NewIntVar(0, HM + abs(tv.task.deadline), f"tlate{tv.task.id}")
-            m.Add(tl >= tv.end - tv.task.deadline).OnlyEnforceIf(tv.scheduled)
-            ctx.add_penalty(tl, late_w)
 
     stab_w = ctx.weight("stability")
     if stab_w:

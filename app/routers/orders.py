@@ -9,7 +9,7 @@ from app.routers.crud import crud_router
 from app.routers.deps import current_user
 from app.schemas.base import ApiModel, schemas_for
 from app.schemas.orders import OrderCreate, OrderRead, OrderUpdate
-from app.services.order_service import generate_tasks
+from app.services.order_service import delete_manual_task, generate_tasks, task_delete_blocks, write_task
 from app.services.order_worker_service import write_order
 from app.services.task_conditions import build_task_conditions
 
@@ -42,7 +42,9 @@ class DependencyRead(ApiModel):
 
 # タスクに実行できる設備候補を含めて返す。
 class TaskWithOptions(TaskRead):  # type: ignore[misc, valid-type]
-    # 工程がない旧タスクはnullとし、時間未取得と0分を区別する。
+    # 手動タスクの削除が制限される場合だけ理由を編集画面へ返す。
+    delete_block_reason: str | None = None
+    # 手動タスクは工程の所要時間を持たない。
     duration_min: int | None = None
     setup_minutes: int | None = None
     # 保存列に加え、現在のマスタから得た設備候補を返す。
@@ -54,6 +56,8 @@ def tasks_with_options(db: Session, tasks: list[Task]) -> list[TaskWithOptions]:
     # タスク本体の保存情報と、保存しない設備候補を結合する。
     conditions = build_task_conditions(db, tasks)
     # 設備未登録の工程も、候補とは独立した作業時間を返す。
+    # この詳細APIは常に1オーダー分のタスクを扱う。
+    blocked = task_delete_blocks(db, tasks[0].OrderID) if any(t.ProductProcessID is None for t in tasks) else {}
     result: list[TaskWithOptions] = []
     for task in tasks:
         timing = conditions.timings.get(task.TaskID)
@@ -62,6 +66,7 @@ def tasks_with_options(db: Session, tasks: list[Task]) -> list[TaskWithOptions]:
             duration_min=timing.duration_min if timing is not None else None,
             setup_minutes=timing.setup_minutes if timing is not None else None,
             options=conditions.options[task.TaskID],
+            delete_block_reason=blocked.get(task.TaskID),
         ))
     return result
 
@@ -73,23 +78,22 @@ order_extra = APIRouter(prefix="/orders", tags=["Orders"])
 @order_extra.post("/{order_id}/generate-tasks", response_model=list[TaskWithOptions])
 def post_generate_tasks(
     order_id: int,
-    replace: bool = False,
     db: Session = Depends(get_db),
     user: str = Depends(current_user),
 ):
-    """タスクだけを保存し、設備候補は現在の製品マスタから計算して返す。"""
+    """初回のみタスクを保存し、設備候補は現在の製品マスタから計算して返す。"""
     # 削除済みのオーダーから新たなタスクを作らない。
     order = db.get(Order, order_id)
     if order is None or order.DeleteFlag:
         raise HTTPException(404, f"Order {order_id} not found")
-    return tasks_with_options(db, generate_tasks(db, order, user, replace=replace))
+    return tasks_with_options(db, generate_tasks(db, order, user))
 
 
 @order_extra.get("/{order_id}/tasks", response_model=list[TaskWithOptions])
 def get_order_tasks(order_id: int, db: Session = Depends(get_db)):
     """タスク本体と、製品マスタから求めた現在の設備候補を返す。"""
-    # 保存したタスクの表示順・作業状態は維持する。
-    tasks = db.scalars(select(Task).where(Task.OrderID == order_id).order_by(Task.Sequence)).all()
+    # 手動タスクの挿入や移動を反映した表示順で返す。
+    tasks = db.scalars(select(Task).where(Task.OrderID == order_id).order_by(Task.Sequence, Task.TaskID)).all()
     return tasks_with_options(db, tasks)
 
 
@@ -101,12 +105,15 @@ def get_order_dependencies(order_id: int, db: Session = Depends(get_db)):
     return build_task_conditions(db, tasks).dependencies
 
 
-# オーダー本体と複数の担当者を一括保存し、タスクのCRUDは従来どおり登録する。
+# オーダー本体と複数の担当者を一括保存し、タスクの登録と部分更新にも専用の検証を適用する。
 routers = [
     order_extra,  # /orders/{id}/tasks が隠れないよう先に登録する
     crud_router(
         Order, "/orders", "Orders", order_by="DeadLine", write_handler=write_order,
         schema_types=(OrderRead, OrderCreate, OrderUpdate),
     ),
-    crud_router(Task, "/tasks", "Orders", order_by="Sequence"),
+    crud_router(
+        Task, "/tasks", "Orders", order_by="Sequence",
+        write_handler=write_task, delete_handler=delete_manual_task,
+    ),
 ]

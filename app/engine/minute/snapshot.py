@@ -3,8 +3,8 @@
 対象:
   * 計画の拠点のリソース（未削除）と、そのカレンダー（なければ拠点の既定
     カレンダー）から求めた稼働枠
-  * 拠点のオーダーのうち DONE / CANCELLED 以外、生産スケジューラ管理、計画期間終了前に
-    着手可能なもの。その非集約・未完了タスク
+  * 拠点のオーダーのうち DONE / CANCELLED 以外、計画期間終了前に
+    着手可能なものと、それらに所属する全タスク
   * 製品工程と数量から組み立てるリソース候補（グループ指定は所属リソースごとに展開）
   * 製品工程順と待ち時間から組み立てる対象タスク間の依存関係
   * ロック: この計画と元計画のロック済み割付
@@ -106,11 +106,9 @@ def build_problem(
     }
     order_release = {j.OrderID: max(0, to_min(j.ReleaseAt)) if j.ReleaseAt else 0 for j in orders_rows}
     # IN 句は値のリストではなくサブクエリにする（SQL Server のパラメータ上限 2,100 を超えないように）
-    task_filter = (
-        Task.OrderID.in_(select(Order.OrderID).where(*order_filter)),
-        Task.Status.notin_(["DONE", "CANCELLED"]),
-    )
-    task_rows = db.scalars(select(Task).where(*task_filter)).all()
+    # 完了・取消はオーダー単位で判定し、対象オーダーの全工程を計算へ渡す。
+    task_filter = Task.OrderID.in_(select(Order.OrderID).where(*order_filter))
+    task_rows = db.scalars(select(Task).where(task_filter)).all()
     if calculation_inputs is not None:
         calculation_inputs.record_rows((plan, location, setting))
         calculation_inputs.record_rows(rows)
@@ -143,21 +141,18 @@ def build_problem(
         for o in conditions.options[t.TaskID]:
             targets = [o.resource_id] if o.resource_id else members.get(o.resource_group_id, [])
             options.extend(POption(rid, o.duration_min) for rid in targets if rid in resources)
-        release = order_release.get(t.OrderID, 0)
-        if t.EarliestStartAt:
-            release = max(release, to_min(t.EarliestStartAt))
         task = PTask(
             id=t.TaskID, order_id=t.OrderID, name=f"{orders[t.OrderID].no} {t.TaskName}",
-            options=options, release=release,
+            options=options, release=order_release.get(t.OrderID, 0),
             product_process_id=t.ProductProcessID,
             allowed_weekdays=(conditions.weekday_restrictions[t.TaskID].allowed_at(start)
                               if t.TaskID in conditions.weekday_restrictions else None),
-            deadline=to_min(t.DeadlineAt) if t.DeadlineAt else None,
         )
         prev = own.get(t.TaskID) or base.get(t.TaskID)
         if prev is not None and prev.ResourceID is not None:
             pos = PLock(prev.ResourceID, to_min(prev.StartAt), to_min(prev.EndAt))
-            if prev.IsLocked and pos.end > 0 and pos.end > pos.start:
+            # 工程のないタスクはユーザーが決めたリソースと時間帯を維持する。
+            if (prev.IsLocked or t.ProductProcessID is None) and pos.end > 0 and pos.end > pos.start:
                 task.lock = pos
             elif 0 <= pos.start < horizon:
                 task.hint = pos

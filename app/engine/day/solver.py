@@ -31,7 +31,7 @@ DAY_DEFAULT_WEIGHTS = {
     "unscheduled": 10_000_000,
     # オーダー納期遅れ（出荷日超過）
     "lateness": 1_000_000,
-    # 検査成績書納期・タスク完了期限超過
+    # 検査成績書の対象工程の期限超過
     "task_deadline": 1_000_000,
     # 同じ製品・同じリソースの工程区分を固める重み（GroupingRangeDays > 0 のときのみ適用）
     "grouping": 5_000,
@@ -182,6 +182,10 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
     # 同一オーダー×同一工程区分ごとにタスクを束ね、工程番号順で処理する。
     grouped: dict[tuple[Any, ...], list[DayTask]] = defaultdict(list)
     for task in p.tasks.values():
+        # 手動タスクの作業者候補はボード専用。配置済みのものは通常の固定枠として扱う。
+        if task.product_process_id is None and task.lock is None:
+            _add_unschedulable_task(ctx, task, f"{task.name} は計画ボードで手動配置してください。")
+            continue
         grouped[_group_key(task)].append(task)
 
     for gkey, gtasks in grouped.items():

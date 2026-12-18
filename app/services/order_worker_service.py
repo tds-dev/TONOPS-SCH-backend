@@ -14,7 +14,7 @@ from app.services.order_validation import validate_order_write
 def write_order(db: Session, original: Order | None, values: dict[str, Any], user: str) -> Order:
     """入力を検証して本体・担当リンクを更新し、新規登録・製品変更時はタスクも自動同期する。"""
     validate_order_write(db, original, values)
-    # 新規登録時または製品を変更した編集時のみ、製品工程からタスクを自動生成・再生成する。
+    # 新規登録時または製品を変更した編集時のみ、製品の工程とタスクを同期する。
     product_changed = original is None or ("ProductID" in values and values["ProductID"] != original.ProductID)
     # 未送信と全解除を区別し、他項目だけの編集では担当リンクに触れない。
     worker_ids = values.pop("worker_ids", None)

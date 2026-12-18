@@ -12,7 +12,6 @@ from sqlalchemy import (
     Integer,
     Numeric,
     UniqueConstraint,
-    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -28,7 +27,6 @@ DEFAULT_ORDER_PRIORITY = 50
 
 # オーダーの進捗状態。完了・取消は計算対象から除外する。
 ORDER_STATUSES = ["OPEN", "PLANNED", "IN_PROGRESS", "DONE", "CANCELLED"]
-TASK_STATUSES = ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELLED"]
 PLAN_STATUSES = ["DRAFT", "MASTER", "SUPERSEDED", "DISCARDED", "ARCHIVED"]
 ASSIGNMENT_SOURCES = ["SOLVER", "MANUAL", "IMPORT"]
 # 計算実行の状態（待機中は廃止し、登録時点で計算中とする）。
@@ -114,26 +112,17 @@ class Task(AuditMixin, Base):
     """オーダーごとの作業。設備候補・前後関係は製品工程から計算時に組み立てる。"""
 
     __tablename__ = "T_Tasks"
-    __table_args__ = (
-        CheckConstraint(in_check("Status", TASK_STATUSES), name="Status"),
-    )
     # 計画・違反・実績から同じ作業を参照する識別番号。
     TaskID = Column(Integer, primary_key=True, autoincrement=True)
     # タスクの所属先は、変更後のオーダーテーブルを参照する。
     OrderID = Column(Integer, ForeignKey("T_Orders.OrderID"), nullable=False)
-    # タスク生成元の製品工程。生成済みのタスクと工程の対応を保持する。
+    # 手動タスクは生成元の製品工程を持たず、計画ボードで配置する。
     ProductProcessID = Column(Integer, ForeignKey("M_ProductProcesses.ProductProcessID"), nullable=True)
-    # 工程の初期値と区別し、オーダーごとに必要な役割と個別変更の有無を保持する。
+    # 作成時に工程の役割をコピーし、以降はタスク自身の値だけを参照する。
     RequiredWorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
-    IsWorkerRoleOverridden = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     # 生成時点の名称・表示順。計算上の工程順序は製品マスタを参照する。
     TaskName = Column(String(200), nullable=False)
     Sequence = Column(Integer, nullable=False, default=0)
-    # 作業固有の開始可能日時・期限。
-    EarliestStartAt = Column(DateTime, nullable=True)
-    DeadlineAt = Column(DateTime, nullable=True)
-    # 全計画で共有する作業状態。
-    Status = Column(String(20), nullable=False, default="NOT_STARTED")
 
     # この作業が所属するオーダー。
     order = relationship("Order", back_populates="tasks")

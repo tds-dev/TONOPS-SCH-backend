@@ -38,7 +38,8 @@ def check_schedule(problem: Problem, assignments: list[SAssignment]) -> list[Vio
         res = problem.resources.get(a.resource_id)
         if a.locked:
             continue  # ロック済みのタスクはそのまま受け入れる
-        if not any(o.resource_id == a.resource_id for o in t.options):
+        # 手動タスクは計画内のリソースと時間帯を配置時に選ぶ。工程付きは従来の候補に限定する。
+        if res is None or (t.product_process_id is not None and not any(o.resource_id == a.resource_id for o in t.options)):
             out.append(Violation("HARD", "NOT_ELIGIBLE", f"{t.name} は {res.name if res else a.resource_id} で実行できません", task_id=t.id))
         if res and not _inside(res.windows, a.start, a.end):
             out.append(Violation("HARD", "OUTSIDE_CALENDAR", f"{t.name} が {res.name} の稼働時間外です（{fmt(problem, a.start)}）", task_id=t.id))
@@ -105,16 +106,12 @@ def check_schedule(problem: Problem, assignments: list[SAssignment]) -> list[Vio
     # 自動計算と同じ工程の曜日設定で、手動変更後も検証する。
     out.extend(check_weekday_restrictions(problem, assignments))
 
-    # オーダーの納期遅れ（計算設定に応じて HARD または SOFT）とタスク完了期限（SOFT）
+    # オーダーの納期遅れ（計算設定に応じて HARD または SOFT）
     lateness_severity = "HARD" if problem.lateness_hard else "SOFT"
     for order_id, end, due in order_finishes(problem, by_task):
         if due is not None and end > due:
             order = problem.orders[order_id]
             out.append(Violation(lateness_severity, "LATE_ORDER", f"{order.no} が{fmt_duration(end - due)}遅れ（納期 {fmt(problem, due)}）", penalty=end - due))
-    for t in tasks.values():
-        a = by_task.get(t.id)
-        if a and t.deadline is not None and a.end > t.deadline:
-            out.append(Violation("SOFT", "LATE_TASK", f"{t.name} が期限を{fmt_duration(a.end - t.deadline)}超過", task_id=t.id, penalty=a.end - t.deadline))
     return out
 
 

@@ -34,7 +34,6 @@ class PTask:
     name: str
     options: list[POption]
     release: int = 0  # 最早開始（分）
-    deadline: int | None = None  # タスク単位の期限（分）
     lock: PLock | None = None  # 固定位置（手動ロック済み）
     hint: PLock | None = None  # 前回の位置（初期解と安定性に使用）
     # 最新の製品工程から取得した許可曜日。Noneは制限無効または適用期間外。

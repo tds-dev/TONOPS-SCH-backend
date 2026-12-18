@@ -66,7 +66,7 @@ def validate_product_write(db: Session, original: Product | None, values: dict[s
 
 
 def validate_worker_role(db: Session, location_id: int, role_id: int | None) -> None:
-    """作業者と製品工程で共通の役割参照を確認する。未指定や選択解除は許可する。"""
+    """作業者・製品工程・タスクで共通の役割参照を確認する。未指定や選択解除は許可する。"""
     if role_id is None:
         return
     role = db.get(WorkerRole, role_id)

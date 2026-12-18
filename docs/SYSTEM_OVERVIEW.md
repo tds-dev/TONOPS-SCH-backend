@@ -142,12 +142,12 @@ flowchart TD
   E --> F["計画ボードで調整<br/>ドラッグ・固定・配置・部分再計算"]
   F --> G["計画比較<br/>マスタ計画との KPI・差分"]
   G --> H["承認<br/>下書き → マスタ"]
-  H --> I["実績登録<br/>現場で開始・完了を記録"]
+  H --> I["実績登録<br/>予定を確認・印刷"]
   I -.->|"状況変化（追加受注・設備停止）"| D
 ```
 
 1. **マスタ登録**: フロントエンドの「マスタ」からリソース、カレンダー、製品・工程、段取り替え、作業者、計算設定を管理する。作業者設定は保存・稼働表示までで、計算には未連携。拠点の登録はAPI / Swaggerを使用する。
-2. **オーダー登録** → **作業生成**: オーダーの製品に属する工程を展開し、作業本体だけを保存します。候補・前後関係は利用時に現在の製品マスタから組み立てます。
+2. **オーダー登録** → **作業生成**: オーダーの登録・製品変更時に、製品に属する工程をタスクとして保存します。候補・前後関係は利用時に現在の製品マスタから組み立てます。
    所要時間 = 製品工程（M_ProductProcesses）の `SetupMinutes` + `FixedMinutes` + 切り上げ（数量 × `ProcessingMinutes`）。準備・固定のNULLは計算時に0分とする。設備未登録でも工程の時間を登録できる。
 3. **計画作成**: 計画期間（拠点の現地時刻）と計算設定を指定。日単位では参照出荷日範囲も任意で指定できます。出荷日（未指定時は納期）が開始日から終了日までのオーダーを参照し、片方でも空欄なら日付で絞り込みません。現在のマスタ計画が「元計画（BasePlanID）」になります。
 4. **計算実行**: ワーカーが CP-SAT で割付を計算し、KPI と違反（課題）を保存します。
@@ -155,7 +155,7 @@ flowchart TD
    保存の前にサーバーで検証し、適用できない変更は元に戻します。手動で動かした作業は固定され、
    その後の **部分再計算** では動かさずに残りを組み直します。
 6. **比較・承認**: マスタ計画と KPI・変更作業を比較し、承認するとマスタ計画になります。
-7. **実績登録（予定表示・状態更新）**: `/sukettokun/dispatch`で承認済みの1日分の予定を確認・印刷し、開始・完了・取消で`T_Tasks.Status`を変更する。実際の開始・終了日時や数量を`T_WorkActuals`へ保存する機能は未実装。
+7. **実績登録**　`/sukettokun/dispatch` で承認済みの1日分の予定を確認・印刷します。
 
 ---
 
@@ -170,7 +170,7 @@ flowchart TD
 | リソース | M_Resources（論理削除を除く） | 能力（Capacity）、稼働枠 |
 | 稼働枠 | M_Calendars / M_CalendarExceptions | リソースのLocationIDから同じ拠点の全有効勤務行と停止予定を直接取得し、計画期間に展開。勤務未登録なら常時稼働。登録済み勤務の休日・停止時間は稼働なし |
 | オーダー | T_Orders | 拠点が一致、未削除、`DONE`/`CANCELLED` 以外、着手可能日時が未指定または期間終了より前 |
-| 作業 | T_Tasks | 上記オーダーの作業のうち、サマリーでなく `DONE`/`CANCELLED` 以外 |
+| 作業 | T_Tasks | 上記オーダーの全タスク |
 | 候補 | M_ProductProcessResources + M_ProductProcesses + T_Orders.Quantity | 工程共通の所要時間をその都度計算。グループ指定はグループ内の有効リソースに展開 |
 | 依存関係 | M_ProductProcesses + T_Tasks.ProductProcessID | 同一オーダーの隣接工程をFSで結び、前工程の待ち時間を使う |
 | 段取り替え | M_ProductSwitchTimes / M_ProductSwitchRules | 有効なもの。グループ指定ならそのグループのリソースに適用 |
@@ -190,7 +190,7 @@ flowchart TD
 | 要素 | モデル化 |
 |---|---|
 | 作業 | 開始・終了の整数変数と「割り付けるか」のフラグ。候補リソースごとに任意区間（Optional Interval）を作り、割り付ける場合は **ちょうど 1 つ** を選ぶ |
-| 着手可能日時 | 開始 ≥ オーダーの ReleaseAt / 作業の EarliestStartAt / 確定期間の終わり |
+| 着手可能日時 | 開始 ≥ オーダーの ReleaseAt / 確定期間の終わり |
 | リソースの重なり | 能力 1: `AddNoOverlap`（同時に 1 作業）。能力 > 1: `AddCumulative` |
 | 稼働時間 | 非稼働時間を「固定のブロック区間」としてリソースに追加 → 作業は 1 つの稼働枠に収まる（休憩や夜間をまたいで分割はしない） |
 | 依存関係 | 製品マスタからFS（前の終了→後の開始）を生成。最小・最大待ち時間を使用。後作業を割り付けるなら前作業も割り付ける |
@@ -212,7 +212,6 @@ flowchart TD
 | `stability` | 0（部分再計算は 20） | 前回の位置からのずれ（分）。リソースの変更は 60 分のずれとみなす |
 
 優先度の倍率: `Priority` 1（最優先）= 4.9 倍、50 = 3.0 倍、100 = 1.0 倍。
-作業に期限（DeadlineAt）がある場合は、その超過分も `lateness` の重みで加算します。
 
 重みは計算設定の `ObjectiveWeightsJSON` で上書きできます（例: `{"lateness": 1000, "setup": 50}`）。
 
@@ -481,12 +480,10 @@ erDiagram
 |---|---|---|
 | TaskID | INT PK | |
 | OrderID | INT FK | |
-| ProductProcessID | INT FK NULL | 生成元の工程。現在の設備候補・前後関係の参照に使用 |
+| ProductProcessID | INT FK NULL | 生成元の工程。NULL は工程に属さず計画ボードで手動配置するタスク |
+| RequiredWorkerRoleID | INT FK NULL | 作成時に工程のデフォルト役割をコピー。変更・解除はこの列のみを更新。手動タスクは登録時に指定可能 |
 | TaskName | NVARCHAR(200) | |
 | Sequence | INT | 表示順 |
-| EarliestStartAt | DATETIME2(7) NULL | 作業単位の着手可能日時 |
-| DeadlineAt | DATETIME2(7) NULL | 作業単位の期限 |
-| Status | NVARCHAR(20) | 値: `NOT_STARTED` `IN_PROGRESS` `DONE` `CANCELLED`（実績登録の開始・完了で更新） |
 
 設備候補・前後関係の専用テーブルは廃止した。詳細は[タスク条件の組み立て](TASK_CONDITIONS.md)を参照。
 
@@ -584,8 +581,8 @@ R = 参照、W = 更新。ボード・ダッシュボードの「計算の入力
 | 計画一覧・比較（`/sukettokun/plans`） | `GET /plans`、`GET /calculation-settings`、`POST /plans`、`POST /plans/{id}/copy`、`POST /plans/{id}/discard` | T_Plans, M_CalculationSettings, M_Locations | T_Plans（作成・破棄）。コピー時は T_PlanAssignments / T_PlanKpis / T_PlanViolations も複製 |
 | 計画ボード（`/sukettokun/plans/{id}/board`） | `GET /plans/{id}/board`、`POST …/solve`、`GET /solver-runs/{id}/events`、`POST …/assignments/validate`、`PATCH …/assignments`、`POST …/approve`、`POST …/copy` | T_Plans, T_PlanAssignments, T_Tasks, M_ProductProcesses, M_ProductProcessResources, T_Orders, M_Product, M_Resources, M_ResourceGroups, M_Calendars・M_CalendarExceptions, M_ProductSwitchTimes・M_ProductSwitchRules, M_CalculationSettings, T_PlanKpis, T_PlanViolations, T_SolverRunResult | T_SolverRunResult（計算依頼）、T_PlanAssignments・T_PlanKpis・T_PlanViolations（計算結果・手動編集）、T_Plans（承認・置換）、T_Orders.Status（承認時 OPEN→PLANNED） |
 | 計画比較（`/sukettokun/plans/compare?a=&b=`） | `GET /plans/compare`、`POST …/approve`、`POST …/discard` | T_Plans, T_PlanKpis, T_PlanAssignments, T_Tasks, T_Orders, M_Resources | T_Plans（承認・破棄） |
-| オーダー（`/sukettokun/orders`） | `GET /orders`、`GET /products`、`GET /resources`、`GET /resource-groups`、`GET /orders/{id}/tasks`、`GET /orders/{id}/dependencies`、`POST /orders/{id}/generate-tasks` | T_Orders, M_Product, T_Tasks, M_Resources, M_ResourceGroups, M_ProductProcesses, M_ProductProcessResources（作業条件の組み立て） | T_Tasks（作業生成） |
-| 実績登録（`/sukettokun/dispatch`） | `GET /dispatch?locationId=&date=&resourceGroupId=`、`GET /resource-groups`、`PATCH /tasks/{id}` | T_Plans（MASTER / SUPERSEDED）, T_PlanAssignments, T_Tasks, T_Orders, M_Product, M_Resources, M_ResourceGroups | T_Tasks.Status（開始・完了・取消）のみ。実際の日時・数量は保存しない |
+| オーダー（`/sukettokun/orders`） | `GET /orders`、`GET /products`、`GET /resources`、`GET /resource-groups`、`GET /orders/{id}/tasks`、`GET /orders/{id}/dependencies`、`POST /orders/{id}/generate-tasks`、`POST /tasks`、`PATCH /tasks/{id}`、`DELETE /tasks/{id}`、`GET /worker-roles` | T_Orders, M_Product, T_Tasks, M_Resources, M_ResourceGroups, M_ProductProcesses, M_ProductProcessResources（作業条件の組み立て） | T_Tasks（工程からの生成・手動追加・編集・削除・役割変更）、T_PlanViolations・T_PlanKpis（手動タスク削除時の下書きのみ） |
+| 実績登録（`/sukettokun/dispatch`） | `GET /dispatch?locationId=&date=&resourceGroupId=`、`GET /resource-groups` | T_Plans（MASTER / SUPERSEDED）, T_PlanAssignments, T_Tasks, T_Orders, M_Product, M_Resources, M_ResourceGroups | なし（参照のみ） |
 | リソース（`/sukettokun/resources`） | `/resources`、`/resource-groups` の CRUD、`GET /calendars` | M_Resources, M_ResourceGroups, M_Calendars。削除前に工程設備候補・既存割付などを確認 | M_Resources, M_ResourceGroups |
 | 作業者（`/sukettokun/workers`） | `/workers`、`/worker-calendars`、`/worker-calendar-exceptions`、`/worker-skill-maps`、`GET /workers/{id}/working-time` | M_Workers, M_Locations, M_Product, M_ProductProcesses, M_WorkerCalendars, M_WorkerCalendarExceptions, M_WorkerSkillMap | 本人情報・通常勤務・例外休日・担当可否と日上限を保存 |
 | カレンダー（`/sukettokun/calendars`） | `/calendars`、`/calendar-exceptions` の CRUD、`GET /locations/{id}/working-time` | M_Calendars, M_CalendarExceptions, M_Locations | M_Calendars, M_CalendarExceptions。拠点の参照更新は行わない |
@@ -644,8 +641,10 @@ R = 参照、W = 更新。ボード・ダッシュボードの「計算の入力
 
 | メソッド | パス | 説明 |
 |---|---|---|
-| POST | `/orders/{jobId}/generate-tasks?replace=false` | 製品の工程から作業本体だけを保存し、現在のマスタから求めた候補を返す。既に作業がある場合は `replace=true` が必要（ない場合は 409）。いずれかの計画で割付済みの作業があると作り直せない（409） |
-| GET | `/orders/{jobId}/tasks` | 作業一覧（現在の製品マスタと数量から求めた `options` 付き） |
+| POST | `/orders/{orderId}/generate-tasks` | 工程付きタスクが0件の場合のみ、製品の工程から作成する。手動タスクは保持し、工程付きタスクが既にある場合は409を返す |
+| GET | `/orders/{jobId}/tasks` | 作業一覧（現在の製品マスタと数量から求めた `options` と、計画・実績の参照による削除制限の理由 `deleteBlockReason` 付き） |
+| PATCH | `/tasks/{id}` | 手動タスクの名前・表示順・役割（日単位のみ）を部分更新する。工程付きは役割の変更のみ。既存の割付は移動しない |
+| DELETE | `/tasks/{id}` | 手動タスクのみ削除する。割付・実績・下書き以外の計画の課題がある場合と拠点の計算中は409を返す。下書きの対象課題・未割付件数と表示順も更新する |
 | GET | `/orders/{jobId}/dependencies` | 現在の製品工程順と待ち時間から求めたFS関係 |
 
 ### 8.3 計画・計算
@@ -744,7 +743,7 @@ DBの`KpiKey`とAPIの評価値キーは日本語で統一する。既存DBの�
 | `MAX_LAG` | HARD | 最大ラグを超えている |
 | `WEEKDAY` | HARD / SOFT | 生産可能曜日ルール違反（ルールの IsHard による） |
 | `LATE_ORDER` | SOFT | オーダーの納期遅れ |
-| `LATE_TASK` | SOFT | 作業の期限超過 |
+| `LATE_TASK` | SOFT | 日単位計算で検査成績書の対象工程が完了期限を超過 |
 
 ボードでは HARD の違反があるイベントをオレンジの枠で表示します。
 
@@ -754,7 +753,7 @@ DBの`KpiKey`とAPIの評価値キーは日本語で統一する。既存DBの�
 
 ### 11.1 タスクと製品工程の役割
 
-タスクはTaskIDで識別し、作業名・表示順・生成元工程・作業状態を保存します。作業番号・集約指定・進捗率・属性は保持しません。オーダー詳細の前後関係は作業名で表示します。
+タスクはTaskIDで識別し、作業名・表示順・生成元工程・必要な役割を保存します。作業番号・集約指定・進捗率・属性は保持しません。オーダー詳細の前後関係は作業名で表示します。
 
 段取り替えは`M_ProductSwitchRules`の切替前後工程IDを参照する。NULLで任意の工程を指定できる。ボードは製品IDで色分けし、製品未指定時はオーダー番号を使う。属性による色分け・実績登録の属性表示は廃止した。詳細は[製品工程の段取り替え仕様](PRODUCT_PROCESS_SWITCHES.md)を参照。
 
@@ -779,7 +778,7 @@ DBの`KpiKey`とAPIの評価値キーは日本語で統一する。既存DBの�
 **現在の制約**
 
 * 認証なし（`X-User-Email` ヘッダーで操作者を記録するのみ）。
-* 実績登録画面は予定表示・印刷・作業状態の更新まで実装済み。実際の開始・終了日時と数量の保存、作業者設定の計算連携、日単位計算は未実装。
+* 実績登録画面は予定の表示・印刷に対応。実際の開始・終了日時と台数の保存は未実装。
 * 作業は稼働枠をまたいで分割しない（休憩・夜間をまたぐ長い作業は割り付けられない場合がある）。
 * 1 リソースの候補作業が 80 件を超えると、そのリソースの段取り替えは計算で考慮しない（検証では検出）。
 * DayPilot Lite の制限: リソースのツリー表示、外部からのドラッグ（未割付作業の直接ドロップ）は不可 → 配置フォームで対応。

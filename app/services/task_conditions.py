@@ -90,6 +90,15 @@ def option_duration(setup: int | None, fixed: int | None, processing_minutes: fl
     return int((setup or 0) + (fixed or 0) + math.ceil(run))
 
 
+def generated_process_ids(tasks: list[Task]) -> dict[int, set[int]]:
+    """日・分単位とも対象オーダーの全タスクを取得済みのため、工程の抜けを追加のSQLなしで調べる。"""
+    generated: dict[int, set[int]] = {}
+    for task in tasks:
+        if task.ProductProcessID is not None:
+            generated.setdefault(task.OrderID, set()).add(task.ProductProcessID)
+    return generated
+
+
 # 最新の製品工程をまとめて読み込み、タスク用テーブルへの複製を行わず条件を作る。
 def build_task_conditions(
     db: Session, tasks: list[Task], *, use_process_group_resources: bool | None = None,
@@ -131,23 +140,19 @@ def build_task_conditions(
         use_process_group_resources is True or day_location_ids
     ) else {}
 
-    # 完了済み・対象外の作業も含めて生成済み工程を確認し、未生成の工程だけを区別する。
-    generated: dict[int, set[int]] = {}
-    for batch in chunks(orders):
-        for order_id, process_id in db.execute(select(Task.OrderID, Task.ProductProcessID).where(
-            Task.OrderID.in_(batch), Task.ProductProcessID.is_not(None),
-        )):
-            generated.setdefault(order_id, set()).add(process_id)
+    generated = generated_process_ids(tasks)
     if calculation_inputs is not None:
         # 工程が元のオーダー数量からどう変換されたかを後から追えるようにする。
         calculation_inputs.record_rows(orders.values())
         calculation_inputs.record_rows(processes.values())
         calculation_inputs.details["generated_product_process_ids_by_order"] = generated
     for order_id, order in orders.items():
+        if order_id not in generated:
+            continue  # 手動タスクだけなら工程の欠落には該当しない。
         missing = [process.ProcessName for process in by_product.get(order.ProductID, [])
                    if process.ProductProcessID not in generated.get(order_id, set())]
         if missing:
-            result.errors.append(f"{order.WBSNumber}: 未生成の工程があります（{'、'.join(missing)}）。タスク生成を確認してください。")
+            result.errors.append(f"{order.WBSNumber}: 未生成の工程があります（{'、'.join(missing)}）。製品マスタの工程とオーダーのタスクを確認してください。")
 
     # 別オーダーや別製品の工程を結ばないよう、オーダーと工程IDの組でタスクを管理する。
     by_order: dict[int, dict[int, Task]] = {}

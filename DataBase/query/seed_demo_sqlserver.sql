@@ -843,8 +843,8 @@ SET @IdentityTable = NULL;
 INSERT INTO [T_OrderWorkers] ([OrderID], [WorkerID]) VALUES (160, 7), (160, 8), (161, 8), (161, 9), (162, 9);
 
 -- T_Tasks: センシング982件＋パン工場21件（全オーダーの製品工程から一括生成）
-INSERT INTO [T_Tasks] ([OrderID], [ProductProcessID], [TaskName], [Sequence], [EarliestStartAt], [DeadlineAt], [Status], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy])
-SELECT o.OrderID, pp.ProductProcessID, pp.ProcessName, pp.SequenceNumber, NULL, NULL, N'NOT_STARTED',
+INSERT INTO [T_Tasks] ([OrderID], [ProductProcessID], [RequiredWorkerRoleID], [TaskName], [Sequence], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy])
+SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID, pp.ProcessName, pp.SequenceNumber,
        CASE WHEN o.LocationID = 1 THEN '2026-11-29T00:00:00.0000000' ELSE '2026-11-15T15:12:37.0000000' END, N'seed', NULL, NULL
 FROM [T_Orders] o
 JOIN [M_ProductProcesses] pp ON pp.ProductID = o.ProductID
@@ -1122,13 +1122,13 @@ WHERE NOT EXISTS (
     WHERE o.LocationID = @MiLocationID AND o.WBSNumber = src.WBSNumber
 );
 
--- 工程の初期役割を引き継ぎ、個別変更なし・未着手でタスクを作成する。
+-- 工程の初期役割をタスク作成時に一度だけコピーする。
 INSERT INTO T_Tasks (
-    OrderID, ProductProcessID, RequiredWorkerRoleID, IsWorkerRoleOverridden,
-    TaskName, [Sequence], Status, CreatedAt, CreatedBy
+    OrderID, ProductProcessID, RequiredWorkerRoleID,
+    TaskName, [Sequence], CreatedAt, CreatedBy
 )
-SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID, 0,
-       pp.ProcessName, pp.SequenceNumber, N'NOT_STARTED', @MiCreatedAt, N'seed'
+SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID,
+       pp.ProcessName, pp.SequenceNumber, @MiCreatedAt, N'seed'
 FROM @MiNewOrders AS o
 JOIN M_ProductProcesses AS pp ON pp.ProductID = o.ProductID
 ORDER BY o.OrderID, pp.SequenceNumber;

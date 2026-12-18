@@ -22,11 +22,11 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
     def value(key: str):
         return values[key] if key in values else getattr(original, key) if original else ORDER_DEFAULTS.get(key)
 
-    # 数量は浮動小数とDBの十進数の表現差を除き、実際に変わったか判定する。
+    # 台数は浮動小数とDBの十進数の表現差を除き、実際に変わったか判定する。
     def changed(key: str) -> bool:
         if original is None or key not in values:
             return False
-        # 変更前後の保存値。未指定の数量はnullのまま比較する。
+        # 変更前後の保存値。未指定の台数はnullのまま比較する。
         before, after = getattr(original, key), values[key]
         if key == "Quantity" and before is not None and after is not None:
             return Decimal(str(before)) != Decimal(str(after))
@@ -51,13 +51,13 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
     if value("Status") not in ORDER_STATUSES:
         raise HTTPException(422, "状態を選び直してください。")
 
-    # 数量はDBのNUMERIC(18,3)に収まる、0以上の数値に制限する。
+    # 台数はDBのNUMERIC(18,3)に収まる、0以上の数値に制限する。
     quantity = value("Quantity")
     if quantity is not None:
         # 小数の桁を丸めずに確認するため、十進数として比較する。
         numeric = Decimal(str(quantity))
         if not numeric.is_finite() or numeric < 0 or numeric >= Decimal("1e15") or numeric != numeric.quantize(Decimal("0.001")):
-            raise HTTPException(422, "数量は0以上・15桁以内・小数点以下3桁以内で入力してください。")
+            raise HTTPException(422, "台数は0以上・15桁以内・小数点以下3桁以内で入力してください。")
     # 更新操作で所属拠点を変え、タスクと設備の所属が食い違うことを防ぐ。
     location_id = value("LocationID")
     if original is not None and location_id != original.LocationID:
@@ -94,6 +94,5 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
         # このオーダーに属するタスクの識別番号。
         task_ids = select(Task.TaskID).where(Task.OrderID == original.OrderID)
         if (db.scalar(select(PlanAssignment.AssignmentID).where(PlanAssignment.TaskID.in_(task_ids)).limit(1)) is not None
-                or db.scalar(select(WorkActual.WorkActualID).where(WorkActual.TaskID.in_(task_ids)).limit(1)) is not None
-                or db.scalar(select(Task.TaskID).where(Task.OrderID == original.OrderID, Task.Status != "NOT_STARTED").limit(1)) is not None):
-            raise HTTPException(409, "計画に割付済み、または作業開始・実績登録済みのため、製品・数量は変更できません。")
+                or db.scalar(select(WorkActual.WorkActualID).where(WorkActual.TaskID.in_(task_ids)).limit(1)) is not None):
+            raise HTTPException(409, "計画に割付済み、または実績登録済みのため、製品・台数は変更できません。")

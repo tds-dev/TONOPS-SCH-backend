@@ -275,7 +275,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 penalty=float(late_days),
             ))
 
-    # タスク単位の完了期限超過（SOFT）
+    # 検査成績書の対象工程の期限超過（SOFT）
     for task in tasks.values():
         a = by_task.get(task.id)
         if a is not None and task.deadline_day_idx is not None and a.end > task.deadline_day_idx:

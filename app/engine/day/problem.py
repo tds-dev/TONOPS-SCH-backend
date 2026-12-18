@@ -143,7 +143,7 @@ class DayTask:
     allowed_weekdays: list[int] | None = None
     # 工程終了直後に許容する最大連休日数（拠点休日と担当作業者の休みを含む）。Noneは制限なし。
     max_holidays_after: int | None = None
-    # タスク個別の完了期限（拡張稼働日インデックス）。
+    # 検査成績書納期から求めた対象工程の完了期限（拡張稼働日インデックス）。
     deadline_day_idx: int | None = None
     lock: DayLock | None = None
     hint: DayLock | None = None

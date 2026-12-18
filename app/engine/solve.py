@@ -85,9 +85,11 @@ def write_results(
     for a in assignments:
         prev = own.get(a.task_id) or base.get(a.task_id)
         locked = bool(prev and prev.IsLocked)
+        # 手動タスクは計算中に位置を保持しても、画面上の固定と登録元は元の値を保つ。
+        keep_source = locked or problem.tasks[a.task_id].product_process_id is None
         row = {
             "PlanID": plan.PlanID, "TaskID": a.task_id, "ResourceID": a.resource_id,
-            "IsLocked": locked, "Source": prev.Source if locked and prev else "SOLVER",
+            "IsLocked": locked, "Source": prev.Source if keep_source and prev else "SOLVER",
         }
         if isinstance(problem, DayProblem):
             row.update(

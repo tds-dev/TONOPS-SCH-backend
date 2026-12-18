@@ -151,7 +151,7 @@ def dispatch_list(db: Session, location_id: int, day: date, resource_group_id: i
                 "start": as_jst(a.StartAt).strftime("%H:%M"),
                 "end": as_jst(a.EndAt).strftime("%H:%M"),
                 "startAt": as_jst(a.StartAt).isoformat(), "endAt": as_jst(a.EndAt).isoformat(),
-                "setupMinutes": a.SetupMinutes, "isLocked": a.IsLocked, "taskStatus": t.Status,
+                "setupMinutes": a.SetupMinutes, "isLocked": a.IsLocked,
             })
         out.append({
             "resourceId": r.ResourceID, "resourceName": r.ResourceName,

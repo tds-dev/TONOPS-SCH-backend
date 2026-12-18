@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.core.timeutil import to_jst_naive, as_jst, weekday_number
 from app.engine.common.constants import DAY_NAMES
 from app.engine.common.kpi_keys import normalize_kpis
-from app.engine.day.problem import QTY_SCALE, minimum_daily_limit
+from app.engine.day.problem import DayTask, QTY_SCALE, minimum_daily_limit
 from app.engine.day.snapshot import build_day_problem
 from app.engine.minute.snapshot import build_problem
 from app.models.masters import (
@@ -263,6 +263,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "name": task.name,
             "taskName": task.process_name,
             "productName": product.ProductName if product else None,
+            "manualOnly": task.product_process_id is None,
             "durations": {str(wid): task.duration_days for wid in task.eligible_worker_ids},
             "requiresResource": task.requires_resource,
             "eligibleResourceIds": task.eligible_resource_ids,
@@ -271,10 +272,15 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         })
 
     # ---- Excel風一覧ビュー（オーダー行 × 工程列）と作業者別・日別の台数サマリ
-    # 工程列キー: "{processGroupId or 0}:{processName}" として工程区分順に並べる。
+    # 手動で同じ名前を複数登録しても、一覧セルで互いに上書きしないようにする。
+    def column_key(task: DayTask) -> str:
+        if task.product_process_id is None:
+            return f"manual:{task.sequence_number}:{task.process_name}"
+        return f"{task.process_group_id or 0}:{task.process_name}"
+
     col_meta: dict[str, tuple[int, int, str, int | None, str | None]] = {}
     for task in problem.tasks.values():
-        key = f"{task.process_group_id or 0}:{task.process_name}"
+        key = column_key(task)
         pg_sort = pg_map[task.process_group_id].SortOrder if task.process_group_id in pg_map else 9999
         pg_name = pg_map[task.process_group_id].ProcessGroupName if task.process_group_id in pg_map else None
         if key not in col_meta:
@@ -317,7 +323,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         max_end_idx: int | None = None
 
         for task in otasks:
-            col_key = f"{task.process_group_id or 0}:{task.process_name}"
+            col_key = column_key(task)
             a = assign_by_task.get(task.id)
             std_date = (
                 problem.ext_idx_to_date.get(task.standard_day_idx)
@@ -680,6 +686,7 @@ def build_board(
             "taskId": t.id, "orderId": t.order_id, "wbsNumber": order.no, "name": t.name,
             "taskName": display["taskName"] if display else t.name.removeprefix(f"{order.no} "),
             "productName": display["productName"] if display else None,
+            "manualOnly": t.product_process_id is None,
             "durations": {str(o.resource_id): o.duration for o in t.options},
             "deadLine": _local(problem.to_dt(order.due), tz) if order.due is not None else None,
             "colorValue": str(order.product_id) if order.product_id is not None else order.no,
