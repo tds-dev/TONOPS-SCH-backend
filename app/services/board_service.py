@@ -479,6 +479,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "groupName": r.group_name,
             "dailyCapacityQuantity": round(r.daily_capacity_qty / QTY_SCALE, 3) if r.daily_capacity_qty is not None else None,
             "capacity": round(r.capacity_qty / QTY_SCALE, 3) if r.capacity_qty is not None else None,
+            "workerIds": sorted(r.allowed_worker_ids) if r.allowed_worker_ids is not None else [],
         }
         for r in problem.resources.values()
     ]

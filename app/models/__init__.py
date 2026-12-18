@@ -10,6 +10,7 @@ from app.models.masters import (  # noqa: F401
     Resource,
     ResourceDailyQuantityException,
     ResourceGroup,
+    ResourceWorker,
     ProductProcess,
     ProductProcessResource,
     ProductProcessGroupResource,

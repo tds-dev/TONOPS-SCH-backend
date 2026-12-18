@@ -218,6 +218,11 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
         single_locked_rid = (
             next(iter(locked_resources)) if len(locked_resources) == 1 and None not in locked_resources else None
         )
+        # ロック済みリソースに担当作業者が固定されている場合、同一区分の作業者候補もその範囲に揃える。
+        if single_locked_rid is not None:
+            locked_res = p.resources.get(single_locked_rid)
+            if locked_res is not None and locked_res.allowed_worker_ids is not None:
+                group_candidate_wids = [wid for wid in group_candidate_wids if wid in locked_res.allowed_worker_ids]
 
         # 各非ロックタスクの実行可能な (作業者 -> 開始稼働日一覧) とリソース候補を事前算出する。
         task_valid_days: dict[int, dict[int, list[int]]] = {}
@@ -255,6 +260,23 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
                         or order_qty <= p.resources[rid].capacity_qty
                     )
                 ]
+                # リソース担当作業者の制約を満たせる組み合わせだけを残す（未設定=Noneは全員許可）。
+                rids = [
+                    rid for rid in rids
+                    if p.resources[rid].allowed_worker_ids is None
+                    or any(wid in p.resources[rid].allowed_worker_ids for wid in valid_by_worker)
+                ]
+                if rids:
+                    valid_by_worker = {
+                        wid: days
+                        for wid, days in valid_by_worker.items()
+                        if any(
+                            p.resources[rid].allowed_worker_ids is None
+                            or wid in p.resources[rid].allowed_worker_ids
+                            for rid in rids
+                        )
+                    }
+                    task_valid_days[task.id] = valid_by_worker
                 task_res_candidates[task.id] = rids
             else:
                 task_res_candidates[task.id] = []
@@ -368,6 +390,16 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
                     m.Add(tv.scheduled <= res_active)
                 m.Add(res_active <= sum(tv.scheduled for tv in res_tvs))
             m.Add(sum(group_resource_vars.values()) == res_active)
+            # 担当作業者が設定されたリソースを選んだ場合、そのリソースに紐づく作業者のみを許可する（HARD制約）。
+            for rid, rv in group_resource_vars.items():
+                allowed = p.resources[rid].allowed_worker_ids
+                if allowed is None:
+                    continue
+                allowed_wvs = [group_worker_vars[wid] for wid in allowed if wid in group_worker_vars]
+                if allowed_wvs:
+                    m.Add(rv <= sum(allowed_wvs))
+                else:
+                    m.Add(rv == 0)
 
         # 前回計画の位置があれば初期解ヒントとして与える（共有変数は区分で1回だけ設定）。
         worker_hint_set = False
@@ -397,9 +429,14 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
                 and hint.resource_id is not None
                 and hint.resource_id in group_resource_vars
             ):
-                for rid, rv in group_resource_vars.items():
-                    m.AddHint(rv, 1 if rid == hint.resource_id else 0)
-                resource_hint_set = True
+                hint_res = p.resources.get(hint.resource_id)
+                if hint_res is not None and (
+                    hint_res.allowed_worker_ids is None
+                    or hint.worker_id in hint_res.allowed_worker_ids
+                ):
+                    for rid, rv in group_resource_vars.items():
+                        m.AddHint(rv, 1 if rid == hint.resource_id else 0)
+                    resource_hint_set = True
 
 
 # タスクが各開始稼働日に配置されたかを表す線形表現（開始日 -> 変数または和）を返す。

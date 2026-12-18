@@ -5,7 +5,16 @@ from fastapi import HTTPException
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import Location, ProcessGroup, ProductProcessGroupResource, Resource, ResourceGroup, WorkerRole
+from app.models.masters import (
+    Location,
+    ProcessGroup,
+    ProductProcessGroupResource,
+    Resource,
+    ResourceGroup,
+    ResourceWorker,
+    Worker,
+    WorkerRole,
+)
 from app.services.calendar_service import validate_resource_location_write
 
 # リソース・リソースグループ・工程区分・役割の共通並び替え対象。
@@ -185,9 +194,43 @@ def _validate_resource_group_write(db: Session, original: ResourceGroup | None, 
             )
 
 
-# リソースの登録・更新時に、拠点・稼働上限時間・対象工程区分・1始まりの表示順をまとめて処理する。
+# リソースへ紐づける担当作業者ID一覧の重複・同一拠点・未削除を確認する。
+def _validate_resource_worker_ids(
+    db: Session, original: Resource | None, location_id: int | None, worker_ids: list[int]
+) -> None:
+    if len(worker_ids) != len(set(worker_ids)):
+        raise HTTPException(422, "同じ作業者を重複して指定できません。")
+    existing_ids = {link.WorkerID for link in original.worker_links} if original is not None else set()
+    # 既存の参照は維持でき、新しく追加する指定は同じ拠点の未削除作業者に限定する。
+    valid_ids = set(
+        db.scalars(
+            select(Worker.WorkerID).where(
+                Worker.LocationID == location_id,
+                Worker.DeleteFlag == false(),
+            )
+        ).all()
+    )
+    if set(worker_ids) - existing_ids - valid_ids:
+        raise HTTPException(422, "同じ拠点の有効な作業者を指定してください。")
+
+
+# リソースの登録・更新時に、拠点・稼働上限時間・対象工程区分・表示順・担当作業者をまとめて処理する。
 def save_resource(db: Session, original: Resource | None, values: dict[str, Any], user: str) -> Resource:
-    return _save_ordered(db, Resource, original, values, user, validate_extra=_validate_resource_write)
+    # 未送信と全解除（空配列）を区別し、他項目だけの編集では既存紐づけを維持する。
+    worker_ids = values.pop("worker_ids", None)
+    if worker_ids is not None:
+        location_id = original.LocationID if original is not None else values.get("LocationID")
+        _validate_resource_worker_ids(db, original, location_id, worker_ids)
+    resource = _save_ordered(db, Resource, original, values, user, validate_extra=_validate_resource_write)
+    if worker_ids is not None:
+        # ロック再取得後の最新リンクを使って差分同期し、解除された行だけ削除する。
+        current_links = {link.WorkerID: link for link in resource.worker_links}
+        resource.worker_links = [
+            current_links[worker_id] if worker_id in current_links else ResourceWorker(WorkerID=worker_id)
+            for worker_id in sorted(worker_ids)
+        ]
+        db.flush()
+    return resource
 
 
 # リソースを論理削除し、同拠点の残りリソースの表示順を連番へ整える。

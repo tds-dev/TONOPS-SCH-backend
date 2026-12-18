@@ -226,6 +226,18 @@ CREATE TABLE [M_Resources] (
 );
 GO
 
+-- リソースの担当作業者は複数行で保持する。未登録（0件）のリソースは作業者制限なし（スキルマップのみで割付）。
+CREATE TABLE [M_ResourceWorkers] (
+	[ResourceWorkerID] INTEGER NOT NULL IDENTITY,
+	[ResourceID] INTEGER NOT NULL,
+	[WorkerID] INTEGER NOT NULL,
+	CONSTRAINT [PK_M_ResourceWorkers] PRIMARY KEY ([ResourceWorkerID]),
+	CONSTRAINT [UQ_M_ResourceWorkers_ResourceID_WorkerID] UNIQUE ([ResourceID], [WorkerID]),
+	CONSTRAINT [FK_M_ResourceWorkers_ResourceID_M_Resources] FOREIGN KEY([ResourceID]) REFERENCES [M_Resources] ([ResourceID]),
+	CONSTRAINT [FK_M_ResourceWorkers_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID])
+);
+GO
+
 -- 対象と期間を指定して、通常の1日上限を置き換える。
 CREATE TABLE [M_WorkerDailyQuantityExceptions] (
     [WorkerDailyQuantityExceptionID] INTEGER NOT NULL IDENTITY,

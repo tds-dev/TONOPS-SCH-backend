@@ -121,6 +121,30 @@ class Resource(AuditMixin, SoftDeleteMixin, Base):
     # 画面・ボードでの表示順。
     SortOrder = Column(Integer, nullable=False, default=1)
 
+    # 一覧取得時も担当作業者リンクをまとめて読み、リソースごとの追加問い合わせを防ぐ。
+    worker_links = relationship(
+        "ResourceWorker",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="ResourceWorker.WorkerID",
+    )
+
+    @property
+    def worker_ids(self) -> list[int]:
+        """中間テーブルに保存した担当作業者を、API用のID配列として返す。"""
+        return sorted(link.WorkerID for link in self.worker_links)
+
+
+class ResourceWorker(Base):
+    """リソースと担当作業者の多対多紐づけ。未登録（0件）は作業者制限なし。"""
+
+    __tablename__ = "M_ResourceWorkers"
+    __table_args__ = (UniqueConstraint("ResourceID", "WorkerID"),)
+    # 同一リソース・同一作業者の二重登録を一意制約で防ぐ。
+    ResourceWorkerID = Column(Integer, primary_key=True, autoincrement=True)
+    ResourceID = Column(Integer, ForeignKey("M_Resources.ResourceID"), nullable=False)
+    WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
+
 
 # ---------------------------------------------------------------- 設定
 class ProductSwitchTime(AuditMixin, Base):

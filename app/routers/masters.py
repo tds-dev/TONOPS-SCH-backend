@@ -14,6 +14,7 @@ from app.routers.crud import crud_router
 from app.routers.deps import current_user
 from app.services.calculation_settings_service import save_calculation_setting
 from app.schemas.base import ApiModel, JstDatetime
+from app.schemas.resources import ResourceCreate, ResourceRead, ResourceUpdate
 from app.services.calendar_service import (
     delete_calendar,
     save_calendar,
@@ -60,7 +61,8 @@ routers = [
     crud_router(m.ResourceGroup, "/resource-groups", "Resources", order_by="SortOrder",
                 write_handler=save_resource_group, delete_handler=delete_resource_group),
     crud_router(m.Resource, "/resources", "Resources", order_by="SortOrder",
-                write_handler=save_resource, delete_handler=delete_resource),
+                write_handler=save_resource, delete_handler=delete_resource,
+                schema_types=(ResourceRead, ResourceCreate, ResourceUpdate)),
     # 日単位計算の拠点の役割を表示順に返し、利用中の役割の削除を防ぐ。
     crud_router(m.WorkerRole, "/worker-roles", "Workers", order_by="SortOrder",
                 write_handler=save_worker_role, delete_handler=delete_worker_role,

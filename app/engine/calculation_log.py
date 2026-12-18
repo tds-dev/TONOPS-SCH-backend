@@ -134,6 +134,8 @@ def _constraint_guide(day_mode: bool, lateness_hard: bool = False) -> list[_Mode
                        "未固定の作業は、上限が設定され、終了日の直後の連休日数を算出できる場合に上限を守る。"),
             _ModelRule("設備候補", "HARD", "solver_input.tasks.*.requires_resource / solver_input.tasks.*.eligible_resource_ids",
                        "設備が必須の未固定工程は候補から設備を1つ選ぶ。"),
+            _ModelRule("設備の担当作業者", "HARD", "solver_input.resources.*.allowed_worker_ids",
+                       "担当作業者が設定された設備を選んだ場合、その設備に紐づく作業者のみを割り付ける（未設定は制限なし）。"),
             _ModelRule("同一工程区分の割付先", "HARD", "solver_input.tasks.*.process_group_id / solver_input.tasks.*.lock",
                        "同じオーダーの同じ工程区分では作業者を共有し、設備が必須の工程では設備も共有する。既存の固定割付は維持する。"),
             _ModelRule("設備の一度に処理できる台数", "HARD",

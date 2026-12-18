@@ -61,6 +61,16 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                         f"（{fmt_qty(res.capacity_qty)}台）を超過しています",
                         task_id=task.id,
                     ))
+                if (
+                    res is not None
+                    and res.allowed_worker_ids is not None
+                    and a.worker_id not in res.allowed_worker_ids
+                ):
+                    out.append(Violation(
+                        "HARD", "RESOURCE_WORKER_MISMATCH",
+                        f"{task.name} の担当作業者 {wname} は {res.name} の担当作業者に含まれていません",
+                        task_id=task.id,
+                    ))
         elif a.resource_id is not None:
             res = problem.resources.get(a.resource_id)
             rname = res.name if res else f"リソース {a.resource_id}"

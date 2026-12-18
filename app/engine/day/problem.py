@@ -69,6 +69,8 @@ class DayResource:
     capacity_qty: int | None = None
     # 指定期間に含まれる稼働日の上限。
     daily_quantity_exceptions: dict[int, int] = field(default_factory=dict)
+    # M_ResourceWorkersで紐づけた担当作業者ID集合。Noneは未登録（作業者制限なし）。
+    allowed_worker_ids: set[int] | None = None
 
     def daily_limit(self, day: int) -> int | None:
         """当日の例外値を優先し、該当しない日は通常値を使う。"""

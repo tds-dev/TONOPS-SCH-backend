@@ -28,6 +28,7 @@ from app.models.masters import (
     Resource,
     ResourceDailyQuantityException,
     ResourceGroup,
+    ResourceWorker,
     Worker,
     WorkerCalendar,
     WorkerCalendarException,
@@ -291,6 +292,23 @@ def build_day_problem(
         )
         if r.ResourceGroupID is not None:
             group_members.setdefault(r.ResourceGroupID, []).append(r.ResourceID)
+
+    # M_ResourceWorkersに1件以上登録されたリソースだけ、紐づけ作業者に制限する（未登録はNone=制限なし）。
+    if resources:
+        for batch in chunks(resources.keys()):
+            rw_rows = db.scalars(
+                select(ResourceWorker)
+                .where(ResourceWorker.ResourceID.in_(batch))
+                .order_by(ResourceWorker.ResourceID, ResourceWorker.WorkerID)
+            ).all()
+            if calculation_inputs is not None:
+                calculation_inputs.record_rows(rw_rows)
+            for rw in rw_rows:
+                res = resources[rw.ResourceID]
+                if res.allowed_worker_ids is None:
+                    res.allowed_worker_ids = set()
+                if rw.WorkerID in workers:
+                    res.allowed_worker_ids.add(rw.WorkerID)
 
     _apply_daily_quantity_exceptions(
         db, WorkerDailyQuantityException, WorkerDailyQuantityException.WorkerID,
