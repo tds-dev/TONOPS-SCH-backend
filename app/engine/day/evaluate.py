@@ -42,7 +42,8 @@ def collect_daily_loads(problem: DayProblem, assignments: list[SAssignment]) -> 
             # 同時作業台数の制限は日上限の除外製品にも適用する。
             if resource and resource.capacity_qty is not None and order.quantity_scaled > resource.capacity_qty:
                 loads.over_batch.add((resource.id, day))
-            if order.exclude_from_daily_cap:
+            # 日上限除外の製品または工程（夜間エイジングなど）は作業者・設備の日別上限から除く。
+            if order.exclude_from_daily_cap or task.exclude_from_daily_cap:
                 continue
 
             if worker and (task.counts_for_daily_cap or day in worker.daily_quantity_exceptions):

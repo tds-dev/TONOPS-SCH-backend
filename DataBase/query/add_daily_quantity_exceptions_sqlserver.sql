@@ -9,7 +9,7 @@ BEGIN
         [WorkerID] INTEGER NOT NULL,
         [StartDate] DATE NOT NULL,
         [EndDate] DATE NOT NULL,
-        [MaxDailyQuantity] NUMERIC(18, 3) NOT NULL,
+        [DailyCapacityQuantity] NUMERIC(18, 3) NOT NULL,
         [Remarks] NVARCHAR(500) NULL,
         [CreatedAt] DATETIME2(7) NOT NULL,
         [CreatedBy] NVARCHAR(254) NULL,
@@ -18,7 +18,7 @@ BEGIN
         CONSTRAINT [PK_M_WorkerDailyQuantityExceptions] PRIMARY KEY ([WorkerDailyQuantityExceptionID]),
         CONSTRAINT [FK_M_WorkerDailyQuantityExceptions_WorkerID] FOREIGN KEY ([WorkerID]) REFERENCES [dbo].[M_Workers] ([WorkerID]),
         CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_DateRange] CHECK ([StartDate] <= [EndDate]),
-        CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_Quantity] CHECK ([MaxDailyQuantity] > 0)
+        CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_Quantity] CHECK ([DailyCapacityQuantity] > 0)
     );
 
     CREATE INDEX [IX_M_WorkerDailyQuantityExceptions_WorkerID_StartDate]

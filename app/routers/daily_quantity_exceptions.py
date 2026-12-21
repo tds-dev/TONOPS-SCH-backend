@@ -67,7 +67,7 @@ class UpdateException(Period):
 def _table(scope: QuantityScope):
     """種別ごとに対象と例外のマスタ、識別列、数量列を選ぶ。"""
     if scope == "workers":
-        return Worker, WorkerDailyQuantityException, "WorkerID", "WorkerDailyQuantityExceptionID", "MaxDailyQuantity", "WorkerName"
+        return Worker, WorkerDailyQuantityException, "WorkerID", "WorkerDailyQuantityExceptionID", "DailyCapacityQuantity", "WorkerName"
     return Resource, ResourceDailyQuantityException, "ResourceID", "ResourceDailyQuantityExceptionID", "DailyCapacityQuantity", "ResourceName"
 
 

@@ -84,7 +84,7 @@ def build_problem(
             calendar_windows = _windows(intervals, start, horizon)
         resources[r.ResourceID] = PResource(
             id=r.ResourceID, name=r.ResourceName,
-            capacity=max(1, int(r.Capacity or 1)), windows=calendar_windows, group_id=r.ResourceGroupID,
+            capacity=max(1, int(r.MaxConcurrency or 1)), windows=calendar_windows, group_id=r.ResourceGroupID,
         )
     members: dict[int, list[int]] = {}
     for r in rows:

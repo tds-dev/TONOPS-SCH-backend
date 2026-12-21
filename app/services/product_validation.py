@@ -126,6 +126,10 @@ def validate_product_process_write(db: Session, original: ProductProcess | None,
     report_target = _value(original, values, "IsInspectionReportTargetFlag", False)
     if not isinstance(report_target, bool):
         raise HTTPException(422, "検査成績書の完了対象工程フラグはtrueまたはfalseで指定してください。")
+    # 工程の1日上限除外フラグは明示した真偽値だけを受け付ける。
+    exclude_cap = _value(original, values, "ExcludeFromDailyCap", False)
+    if not isinstance(exclude_cap, bool):
+        raise HTTPException(422, "日上限除外フラグはtrueまたはfalseで指定してください。")
     # 工程番号の重複は専用保存処理で交換する。範囲は製品の工程数に合わせて確認する。
     validate_weekday_settings(original, values)
     validate_process_time(original, values)

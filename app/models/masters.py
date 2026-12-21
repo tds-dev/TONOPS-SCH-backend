@@ -113,8 +113,8 @@ class Resource(AuditMixin, SoftDeleteMixin, Base):
     ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=True)
     # 設備の表示名。関連付けにはResourceIDを使う。
     ResourceName = Column(String(100), nullable=False)
-    # 同時作業数。未設定（NULL）を許可し、初期値はNULLとする。
-    Capacity = Column(Numeric(9, 2), nullable=True, default=None)
+    # 最大同時作業数。未設定（NULL）を許可し、初期値はNULLとする。
+    MaxConcurrency = Column(Numeric(9, 2), nullable=True, default=None)
     DailyCapacityHours = Column(Numeric(5, 2), nullable=True)
     # 1日の稼働上限数量。未設定（NULL）を許可し、初期値はNULLとする。
     DailyCapacityQuantity = Column(Integer, nullable=True, default=None)
@@ -339,6 +339,8 @@ class ProductProcess(AuditMixin, Base):
     MaxHolidaysAfter = Column(Integer, nullable=True)
     # 検査成績書発行のために完了が必要な対象工程（校正工程など）ならTrue。
     IsInspectionReportTargetFlag = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    # 日単位計算で作業者・設備の1日台数上限にカウントしない工程（夜間エイジングなど）ならTrue。
+    ExcludeFromDailyCap = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     # 許可曜日は日曜0～土曜6。新規工程は全曜日を許可し、工程ごとに独立した一覧を持つ。
     AllowedWeekdaysJSON = Column(JSON, nullable=False, default=lambda: list(range(7)),
                                  server_default=text("'[0,1,2,3,4,5,6]'"))
@@ -419,7 +421,7 @@ class Worker(SoftDeleteMixin, Base):
 
     __tablename__ = "M_Workers"
     __table_args__ = (
-        CheckConstraint("MaxDailyQuantity IS NULL OR MaxDailyQuantity > 0", name="MaxDailyQuantity"),
+        CheckConstraint("DailyCapacityQuantity IS NULL OR DailyCapacityQuantity > 0", name="DailyCapacityQuantity"),
     )
     # 作業者の識別番号と所属拠点。
     WorkerID = Column(Integer, primary_key=True, autoincrement=True)
@@ -428,7 +430,7 @@ class Worker(SoftDeleteMixin, Base):
     WorkerName = Column(String(100), nullable=False)
     # 役割を使わない拠点では未設定のまま保持する。
     WorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
-    MaxDailyQuantity = Column(Numeric(18, 3), nullable=True)
+    DailyCapacityQuantity = Column(Numeric(18, 3), nullable=True)
     Remarks = Column(String(500), nullable=True)
 
 
@@ -438,7 +440,7 @@ class WorkerDailyQuantityException(AuditMixin, Base):
     __tablename__ = "M_WorkerDailyQuantityExceptions"
     __table_args__ = (
         CheckConstraint("StartDate <= EndDate", name="DateRange"),
-        CheckConstraint("MaxDailyQuantity > 0", name="Quantity"),
+        CheckConstraint("DailyCapacityQuantity > 0", name="Quantity"),
         Index("IX_M_WorkerDailyQuantityExceptions_WorkerID_StartDate", "WorkerID", "StartDate"),
     )
 
@@ -446,7 +448,7 @@ class WorkerDailyQuantityException(AuditMixin, Base):
     WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
     StartDate = Column(Date, nullable=False)
     EndDate = Column(Date, nullable=False)
-    MaxDailyQuantity = Column(Numeric(18, 3), nullable=False)
+    DailyCapacityQuantity = Column(Numeric(18, 3), nullable=False)
     Remarks = Column(String(500), nullable=True)
 
 

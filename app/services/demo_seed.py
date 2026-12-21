@@ -77,7 +77,7 @@ def seed_demo(db: Session, now: datetime | None = None) -> dict[str, int]:
     ], start=1):
         db.add(m.Resource(
             LocationID=location.LocationID, ResourceGroupID=groups[grp].ResourceGroupID,
-            ResourceName=name, Capacity=None, DailyCapacityQuantity=None,
+            ResourceName=name, MaxConcurrency=None, DailyCapacityQuantity=None,
             SortOrder=i, CreatedBy=USER,
         ))
 

@@ -149,8 +149,8 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         resources.append({
             "id": w.id,
             "name": w.name,
-            "capacity": max_qty or 0,
-            "maxDailyQuantity": max_qty,
+            "maxConcurrency": max_qty or 0,
+            "dailyCapacityQuantity": max_qty,
             "groupId": gid,
             "groupName": gname,
         })
@@ -366,6 +366,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                     "standardDate": std_date.isoformat() if std_date else None,
                     "shiftDays": shift_days,
                     "isLocked": bool(a.IsLocked),
+                    "excludeFromDailyCap": task.exclude_from_daily_cap,
                     "issue": worst.get(task.id),
                     "eligibleWorkerIds": task.eligible_worker_ids,
                 }
@@ -385,6 +386,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                     "standardDate": std_date.isoformat() if std_date else None,
                     "shiftDays": None,
                     "isLocked": False,
+                    "excludeFromDailyCap": task.exclude_from_daily_cap,
                     "issue": worst.get(task.id),
                     "eligibleWorkerIds": task.eligible_worker_ids,
                 }
@@ -447,7 +449,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "workerId": w.id,
             "workerName": w.name,
             "groupName": gname,
-            "maxDailyQuantity": max_qty,
+            "dailyCapacityQuantity": max_qty,
             "loads": loads_by_date,
         })
 
@@ -459,7 +461,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "groupId": r.group_id,
             "groupName": r.group_name,
             "dailyCapacityQuantity": round(r.daily_capacity_qty / QTY_SCALE, 3) if r.daily_capacity_qty is not None else None,
-            "capacity": round(r.capacity_qty / QTY_SCALE, 3) if r.capacity_qty is not None else None,
+            "maxConcurrency": round(r.capacity_qty / QTY_SCALE, 3) if r.capacity_qty is not None else None,
             "workerIds": sorted(r.allowed_worker_ids) if r.allowed_worker_ids is not None else [],
         }
         for r in problem.resources.values()
@@ -486,7 +488,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "resourceName": r.name,
             "groupName": r.group_name,
             "dailyCapacityQuantity": max_qty,
-            "capacity": cap_qty,
+            "maxConcurrency": cap_qty,
             "loads": r_loads_by_date,
         })
 
@@ -558,7 +560,7 @@ def build_board(
     resources = [
         {
             "id": r.ResourceID, "name": r.ResourceName,
-            "capacity": coerce(r.Capacity), "groupId": r.ResourceGroupID,
+            "maxConcurrency": coerce(r.MaxConcurrency), "groupId": r.ResourceGroupID,
             "groupName": groups[r.ResourceGroupID].GroupName if r.ResourceGroupID in groups else None,
         }
         for r in res_rows

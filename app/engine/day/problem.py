@@ -126,9 +126,11 @@ class DayTask:
     process_group_id: int | None = None
     # 工程区分の先頭工程（または単独工程）ならTrue。1工程区分につき1回だけ評価する項目に使用。
     is_group_head: bool = True
-    # 通常日の作業者上限は先頭工程で計上する。日別設定日は後続工程も対象。
+    # 作業者・設備の1日台数上限から除外する工程（夜間エイジングなど）ならTrue。
+    exclude_from_daily_cap: bool = False
+    # 通常日の作業者上限は除外対象外の先頭工程で計上する。日別設定日は除外対象外の後続工程も対象。
     counts_for_daily_cap: bool = True
-    # 通常日の設備上限は設備が必要な先頭工程で計上する。
+    # 通常日の設備上限は設備が必要な除外対象外の先頭工程で計上する。
     counts_for_resource_cap: bool = True
     # 「出荷日何日前を作業日目安とするか」と、出荷日から逆算した標準作業日（拡張稼働日インデックス）。
     standard_offset_days: int | None = None

@@ -53,7 +53,7 @@ def save_worker(db: Session, original: Worker | None, values: dict[str, Any], _u
     if "DeleteFlag" in values and values["DeleteFlag"] is not False:
         raise HTTPException(422, "作業者を削除するときは削除操作を使ってください。")
     # 1日の作業台数上限はNULL（上限なし）または正の数量（小数第3位まで）とする。
-    validate_max_daily_quantity(_value(original, values, "MaxDailyQuantity"), "1日の作業台数上限")
+    validate_max_daily_quantity(_value(original, values, "DailyCapacityQuantity"), "1日の作業台数上限")
     # 任意入力の備考は500文字までとし、空欄は未設定として保存する。
     remarks = _value(original, values, "Remarks")
     if remarks is not None and len(remarks) > 500:

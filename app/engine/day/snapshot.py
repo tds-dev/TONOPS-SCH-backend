@@ -253,7 +253,7 @@ def build_day_problem(
         # 拠点の稼働日と作業者本人の出勤可能日の両方を満たす日だけを採用する。
         w_working_dates = sorted(w_active & loc_active)
         avail = {date_to_ext[d] for d in w_working_dates if d in date_to_ext and 0 <= date_to_ext[d] < len(working_days)}
-        max_qty = scale_qty(w.MaxDailyQuantity) if w.MaxDailyQuantity is not None else None
+        max_qty = scale_qty(w.DailyCapacityQuantity) if w.DailyCapacityQuantity is not None else None
         workers[w.WorkerID] = DayWorker(
             id=w.WorkerID,
             name=w.WorkerName,
@@ -287,8 +287,8 @@ def build_day_problem(
             group_id=r.ResourceGroupID,
             group_name=grp.GroupName if grp else None,
             daily_capacity_qty=scale_qty(r.DailyCapacityQuantity) if r.DailyCapacityQuantity is not None else None,
-            # 同時作業数は一度に対応できる台数上限としてオーダー数量と同じスケールで保持する。
-            capacity_qty=scale_qty(r.Capacity) if r.Capacity is not None else None,
+            # 最大同時作業数は一度に対応できる台数上限としてオーダー数量と同じスケールで保持する。
+            capacity_qty=scale_qty(r.MaxConcurrency) if r.MaxConcurrency is not None else None,
         )
         if r.ResourceGroupID is not None:
             group_members.setdefault(r.ResourceGroupID, []).append(r.ResourceID)
@@ -312,7 +312,7 @@ def build_day_problem(
 
     _apply_daily_quantity_exceptions(
         db, WorkerDailyQuantityException, WorkerDailyQuantityException.WorkerID,
-        WorkerDailyQuantityException.MaxDailyQuantity, workers, working_days, calculation_inputs,
+        WorkerDailyQuantityException.DailyCapacityQuantity, workers, working_days, calculation_inputs,
     )
     _apply_daily_quantity_exceptions(
         db, ResourceDailyQuantityException, ResourceDailyQuantityException.ResourceID,
@@ -517,14 +517,18 @@ def build_day_problem(
     if calculation_inputs is not None:
         calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
 
-    # ---- 各オーダー×各工程区分で最小SequenceNumber（通常日に計上する先頭工程）を特定する
+    # ---- 各オーダー×各工程区分で最小SequenceNumber（区分代表）と、上限対象内の最小SequenceNumber（通常日の計上対象）を特定する
     first_seq_by_order_group: dict[tuple[int, int], int] = {}
+    first_cap_seq_by_order_group: dict[tuple[int, int], int] = {}
     for t in task_rows:
         pp = processes.get(t.ProductProcessID) if t.ProductProcessID is not None else None
         if pp is not None and pp.ProcessGroupID is not None:
             key = (t.OrderID, pp.ProcessGroupID)
             if key not in first_seq_by_order_group or pp.SequenceNumber < first_seq_by_order_group[key]:
                 first_seq_by_order_group[key] = pp.SequenceNumber
+            if not bool(pp.ExcludeFromDailyCap):
+                if key not in first_cap_seq_by_order_group or pp.SequenceNumber < first_cap_seq_by_order_group[key]:
+                    first_cap_seq_by_order_group[key] = pp.SequenceNumber
 
     # ---- 各オーダーの検査成績書納期に基づく前倒し情報（対象工程seq・前倒し稼働日数・対象工程の完了期限）
     # 検査成績書納期 − 1稼働日 が出荷日基準の校正予定日より早い場合のみ、対象工程以前を前倒しする。
@@ -590,9 +594,14 @@ def build_day_problem(
 
         # 通常日の計上対象を決める。日別設定による後続工程の計上は割付先と稼働日ごとに判定する。
         is_group_head = pg_id is None or first_seq_by_order_group.get((t.OrderID, pg_id)) == seq
-        counts_cap = is_group_head and (not dorder.exclude_from_daily_cap) and (dorder.quantity_scaled > 0)
+        proc_exclude_cap = bool(pp.ExcludeFromDailyCap) if pp is not None else False
+        # 工程区分内の先頭工程が日上限除外の場合、除外対象外の最初の工程を通常日の計上対象にする。
+        is_cap_head = (not proc_exclude_cap) and (
+            pg_id is None or first_cap_seq_by_order_group.get((t.OrderID, pg_id)) == seq
+        )
+        counts_cap = is_cap_head and (not dorder.exclude_from_daily_cap) and (dorder.quantity_scaled > 0)
         requires_res = pp.ProductProcessID in process_requires_resource if pp is not None else False
-        # 設備の通常上限は設備が必要な先頭工程で消費する。
+        # 設備の通常上限は設備が必要な除外対象外の先頭工程で消費する。
         counts_res_cap = counts_cap and requires_res
 
         # 工程のない手動タスクはスキルマップを参照できないため、同じ拠点の役割から配置先を選ぶ。
@@ -634,6 +643,7 @@ def build_day_problem(
             sequence_number=seq,
             process_group_id=pg_id,
             is_group_head=is_group_head,
+            exclude_from_daily_cap=proc_exclude_cap,
             counts_for_daily_cap=counts_cap,
             counts_for_resource_cap=counts_res_cap,
             standard_offset_days=std_offset,

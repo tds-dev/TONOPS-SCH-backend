@@ -35,9 +35,9 @@ def _location(db: Session, location_id: int | None) -> Location:
 def validate_resource_location_write(db: Session, original: Resource | None, values: dict[str, Any]) -> None:
     location_id = _value(original, values, "LocationID")
     _location(db, location_id)
-    # 同時作業数はNULLを許可し、指定時のみNUMERIC(9,2)の正の範囲を確認する。
-    if "Capacity" in values and values["Capacity"] is not None:
-        capacity = Decimal(str(values["Capacity"]))
+    # 最大同時作業数はNULLを許可し、指定時のみNUMERIC(9,2)の正の範囲を確認する。
+    if "MaxConcurrency" in values and values["MaxConcurrency"] is not None:
+        capacity = Decimal(str(values["MaxConcurrency"]))
         if (not capacity.is_finite() or capacity < 1 or capacity > Decimal("9999999.99")
                 or capacity != capacity.quantize(Decimal("0.01"))):
             raise HTTPException(422, "同時作業数は1～9999999.99、小数点以下2桁以内で入力してください。")

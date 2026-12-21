@@ -503,7 +503,12 @@ def _exception_day_slots(
         if not tv.worker_vars or (for_resource and not tv.resource_vars):
             continue
         order = p.orders.get(tv.task.order_id)
-        if order is None or order.exclude_from_daily_cap or order.quantity_scaled <= 0:
+        if (
+            order is None
+            or order.exclude_from_daily_cap
+            or tv.task.exclude_from_daily_cap
+            or order.quantity_scaled <= 0
+        ):
             continue
         grouped[tv.task.group_key].append(tv)
 

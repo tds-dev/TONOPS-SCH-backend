@@ -1,3 +1,4 @@
+-- 2026-12-21: M_ProductProcessesにExcludeFromDailyCap（既定0）を追加。M_Resources.CapacityをMaxConcurrency、M_Workers・M_WorkerDailyQuantityExceptionsのMaxDailyQuantityをDailyCapacityQuantityへ改名。
 -- 2026-12-17: 拠点別の役割マスタと、作業者・製品工程・タスクの任意の役割を追加。
 -- 2026-12-14: M_CalendarExceptions・M_WorkerCalendarExceptionsに例外稼働日・休日を区別するIsWorking（0=休日、1=稼働日）を追加。
 -- 2026-11-30: 日単位計算向けに製品×工程区分単位の作業者スキルマップ（M_WorkerProcessGroupSkillMap、教育向け優先割当IsPriorityを含む）を追加し、M_ProductProcesses.ProcessingMinutesをNULL許可、M_ResourceGroups・M_Resourcesに対象工程区分（ProcessGroupID）、M_ProductProcesses.IsInspectionReportTargetFlagとT_Orders.InspectionReportDeadLine（検査成績書納期）を追加。
@@ -173,11 +174,11 @@ CREATE TABLE [M_Workers] (
 	[LocationID] INTEGER NOT NULL, 
 	[WorkerName] NVARCHAR(100) NOT NULL, 
 	[WorkerRoleID] INTEGER NULL,
-	[MaxDailyQuantity] NUMERIC(18, 3) NULL, 
+	[DailyCapacityQuantity] NUMERIC(18, 3) NULL, 
 	[Remarks] NVARCHAR(500) NULL, 
 	[DeleteFlag] BIT NOT NULL, 
 	CONSTRAINT [PK_M_Workers] PRIMARY KEY ([WorkerID]), 
-	CONSTRAINT [CK_M_Workers_MaxDailyQuantity] CHECK (MaxDailyQuantity IS NULL OR MaxDailyQuantity > 0), 
+	CONSTRAINT [CK_M_Workers_DailyCapacityQuantity] CHECK (DailyCapacityQuantity IS NULL OR DailyCapacityQuantity > 0), 
 	CONSTRAINT [FK_M_Workers_WorkerRoleID_M_WorkerRoles] FOREIGN KEY([WorkerRoleID]) REFERENCES [M_WorkerRoles] ([WorkerRoleID]),
 	CONSTRAINT [FK_M_Workers_LocationID_M_Locations] FOREIGN KEY([LocationID]) REFERENCES [M_Locations] ([LocationID])
 );
@@ -208,7 +209,7 @@ CREATE TABLE [M_Resources] (
 	-- 使用対象の工程区分。NULLは全工程区分で共通利用可能。
 	[ProcessGroupID] INTEGER NULL, 
 	[ResourceName] NVARCHAR(100) NOT NULL, 
-	[Capacity] NUMERIC(9, 2) NULL, 
+	[MaxConcurrency] NUMERIC(9, 2) NULL, 
 	[DailyCapacityHours] NUMERIC(5, 2) NULL, 
 	-- 1日の稼働上限数量。未設定はNULL。
 	[DailyCapacityQuantity] INTEGER NULL, 
@@ -244,7 +245,7 @@ CREATE TABLE [M_WorkerDailyQuantityExceptions] (
     [WorkerID] INTEGER NOT NULL,
     [StartDate] DATE NOT NULL,
     [EndDate] DATE NOT NULL,
-    [MaxDailyQuantity] NUMERIC(18, 3) NOT NULL,
+    [DailyCapacityQuantity] NUMERIC(18, 3) NOT NULL,
     [Remarks] NVARCHAR(500) NULL,
     [CreatedAt] DATETIME2(7) NOT NULL,
     [CreatedBy] NVARCHAR(254) NULL,
@@ -253,7 +254,7 @@ CREATE TABLE [M_WorkerDailyQuantityExceptions] (
     CONSTRAINT [PK_M_WorkerDailyQuantityExceptions] PRIMARY KEY ([WorkerDailyQuantityExceptionID]),
     CONSTRAINT [FK_M_WorkerDailyQuantityExceptions_WorkerID] FOREIGN KEY ([WorkerID]) REFERENCES [M_Workers] ([WorkerID]),
     CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_DateRange] CHECK ([StartDate] <= [EndDate]),
-    CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_Quantity] CHECK ([MaxDailyQuantity] > 0)
+    CONSTRAINT [CK_M_WorkerDailyQuantityExceptions_Quantity] CHECK ([DailyCapacityQuantity] > 0)
 );
 GO
 
@@ -324,6 +325,8 @@ CREATE TABLE [M_ProductProcesses] (
 	[MaxHolidaysAfter] INTEGER NULL, 
 	-- 検査成績書発行のために完了が必要な対象工程（校正工程など）なら1、通常は0。
 	[IsInspectionReportTargetFlag] BIT NOT NULL DEFAULT 0, 
+	-- 日単位計算で作業者・設備の1日台数上限から除外する工程（夜間エイジングなど）なら1、通常は0。
+	[ExcludeFromDailyCap] BIT NOT NULL DEFAULT 0, 
 	[AllowedWeekdaysJSON] NVARCHAR(max) NOT NULL DEFAULT '[0,1,2,3,4,5,6]', 
 	[WeekdayRestrictionEnabled] BIT NOT NULL DEFAULT 1, 
 	[WeekdayRestrictionStartAt] DATETIME2(7) NULL, 

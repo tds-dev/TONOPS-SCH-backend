@@ -34,12 +34,12 @@ DECLARE @MiAssignments TABLE (
     ProductName nvarchar(100) PRIMARY KEY,
     WorkerName nvarchar(100) NOT NULL UNIQUE,
     WorkerRoleName nvarchar(100) NOT NULL,
-    MaxDailyQuantity numeric(18,3) NOT NULL,
+    DailyCapacityQuantity numeric(18,3) NOT NULL,
     WorkerRoleID int NULL,
     WorkerID int NULL,
     ProductID int NULL
 );
-INSERT INTO @MiAssignments (ProductName, WorkerName, WorkerRoleName, MaxDailyQuantity) VALUES
+INSERT INTO @MiAssignments (ProductName, WorkerName, WorkerRoleName, DailyCapacityQuantity) VALUES
     (N'INS', N'吉村', N'製造', 10),
     (N'OM',  N'朴',   N'製造(韓国）', 10);
 
@@ -227,17 +227,17 @@ SET @IdentityTable = NULL;
 -- M_Resources: センシング5件（対象工程区分=3:調整検査・同時作業数上限・1日対応台数上限を設定）＋パン工場6件（NULL）
 SET @IdentityTable = N'M_Resources';
 SET IDENTITY_INSERT [M_Resources] ON;
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (1, 1, 1, 3, N'５連治具（Aライン）', 5.00, NULL, 10, 1, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (2, 1, 1, 3, N'５連治具（Bライン）', 5.00, NULL, 10, 2, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (3, 1, 1, 3, N'５連治具（Cライン）', 5.00, NULL, 10, 3, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (4, 1, NULL, 3, N'MFC5連治具（Dライン）', 5.00, NULL, 5, 4, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (5, 1, NULL, 3, N'MFC5連治具（静電気対策ライン）', 5.00, NULL, 5, 5, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (6, @BreadLocationID, 2, NULL, N'ミキサー1号機', NULL, NULL, NULL, 1, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (7, @BreadLocationID, 2, NULL, N'ミキサー2号機', NULL, NULL, NULL, 2, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (8, @BreadLocationID, 3, NULL, N'オーブン1号機', NULL, NULL, NULL, 3, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (9, @BreadLocationID, 3, NULL, N'オーブン2号機', NULL, NULL, NULL, 4, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (10, @BreadLocationID, 4, NULL, N'包装機1号機', NULL, NULL, NULL, 5, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
-INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [Capacity], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (11, @BreadLocationID, 4, NULL, N'包装機2号機', NULL, NULL, NULL, 6, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (1, 1, 1, 3, N'５連治具（Aライン）', 5.00, NULL, 10, 1, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (2, 1, 1, 3, N'５連治具（Bライン）', 5.00, NULL, 10, 2, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (3, 1, 1, 3, N'５連治具（Cライン）', 5.00, NULL, 10, 3, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (4, 1, NULL, 3, N'MFC5連治具（Dライン）', 5.00, NULL, 5, 4, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (5, 1, NULL, 3, N'MFC5連治具（静電気対策ライン）', 5.00, NULL, 5, 5, '2026-11-29T00:00:00.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (6, @BreadLocationID, 2, NULL, N'ミキサー1号機', NULL, NULL, NULL, 1, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (7, @BreadLocationID, 2, NULL, N'ミキサー2号機', NULL, NULL, NULL, 2, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (8, @BreadLocationID, 3, NULL, N'オーブン1号機', NULL, NULL, NULL, 3, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (9, @BreadLocationID, 3, NULL, N'オーブン2号機', NULL, NULL, NULL, 4, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (10, @BreadLocationID, 4, NULL, N'包装機1号機', NULL, NULL, NULL, 5, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
+INSERT INTO [M_Resources] ([ResourceID], [LocationID], [ResourceGroupID], [ProcessGroupID], [ResourceName], [MaxConcurrency], [DailyCapacityHours], [DailyCapacityQuantity], [SortOrder], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy], [DeleteFlag]) VALUES (11, @BreadLocationID, 4, NULL, N'包装機2号機', NULL, NULL, NULL, 6, '2026-11-15T15:12:37.0000000', N'seed', NULL, NULL, 0);
 SET IDENTITY_INSERT [M_Resources] OFF;
 SET @IdentityTable = NULL;
 
@@ -604,15 +604,15 @@ SET @IdentityTable = NULL;
 -- M_Workers: センシング6名（伴の1日上限は5台）＋パン工場3名
 SET @IdentityTable = N'M_Workers';
 SET IDENTITY_INSERT [M_Workers] ON;
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (1, 1, N'本間', 15.000, N'組立担当', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (2, 1, N'岩佐', 20.000, N'電気調整担当', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (3, 1, N'伴', 5.000, N'調整検査担当', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (4, 1, N'清川', 10.000, N'調整検査担当', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (5, 1, N'藤川', 10.000, N'調整検査担当', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (6, 1, N'上田', 8.000, N'調整検査担当', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (7, @BreadLocationID, N'作業者A（こねる担当）', NULL, N'パン製造デモの作業者', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (8, @BreadLocationID, N'作業者B（焼く担当）', NULL, N'パン製造デモの作業者', 0);
-INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [MaxDailyQuantity], [Remarks], [DeleteFlag]) VALUES (9, @BreadLocationID, N'作業者C（包装担当）', NULL, N'パン製造デモの作業者', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (1, 1, N'本間', 15.000, N'組立担当', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (2, 1, N'岩佐', 20.000, N'電気調整担当', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (3, 1, N'伴', 5.000, N'調整検査担当', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (4, 1, N'清川', 10.000, N'調整検査担当', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (5, 1, N'藤川', 10.000, N'調整検査担当', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (6, 1, N'上田', 8.000, N'調整検査担当', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (7, @BreadLocationID, N'作業者A（こねる担当）', NULL, N'パン製造デモの作業者', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (8, @BreadLocationID, N'作業者B（焼く担当）', NULL, N'パン製造デモの作業者', 0);
+INSERT INTO [M_Workers] ([WorkerID], [LocationID], [WorkerName], [DailyCapacityQuantity], [Remarks], [DeleteFlag]) VALUES (9, @BreadLocationID, N'作業者C（包装担当）', NULL, N'パン製造デモの作業者', 0);
 SET IDENTITY_INSERT [M_Workers] OFF;
 SET @IdentityTable = NULL;
 
@@ -626,7 +626,7 @@ INSERT INTO [M_ResourceWorkers] ([ResourceID], [WorkerID]) VALUES
     (5, 4);
 
 -- M_WorkerDailyQuantityExceptions: センシング作業者の日別作業上限12件（2026-12-25 / 2027-01-04 各6名）
-INSERT INTO [M_WorkerDailyQuantityExceptions] ([WorkerID], [StartDate], [EndDate], [MaxDailyQuantity], [Remarks], [CreatedAt], [CreatedBy]) VALUES
+INSERT INTO [M_WorkerDailyQuantityExceptions] ([WorkerID], [StartDate], [EndDate], [DailyCapacityQuantity], [Remarks], [CreatedAt], [CreatedBy]) VALUES
     (1, '2026-12-25', '2026-12-25', 3.000, NULL, '2026-11-29T00:00:00.0000000', N'seed'),
     (2, '2026-12-25', '2026-12-25', 4.000, NULL, '2026-11-29T00:00:00.0000000', N'seed'),
     (3, '2026-12-25', '2026-12-25', 1.000, NULL, '2026-11-29T00:00:00.0000000', N'seed'),
@@ -990,8 +990,8 @@ IF EXISTS (
 )
     THROW 50005, N'MIの作業者名が重複しているか、登録済みの役割・削除状態が仮データと異なります。', 1;
 
-INSERT INTO M_Workers (LocationID, WorkerName, WorkerRoleID, MaxDailyQuantity, DeleteFlag)
-SELECT @MiLocationID, a.WorkerName, a.WorkerRoleID, a.MaxDailyQuantity, 0
+INSERT INTO M_Workers (LocationID, WorkerName, WorkerRoleID, DailyCapacityQuantity, DeleteFlag)
+SELECT @MiLocationID, a.WorkerName, a.WorkerRoleID, a.DailyCapacityQuantity, 0
 FROM @MiAssignments AS a
 WHERE NOT EXISTS (
     SELECT 1 FROM M_Workers AS w WHERE w.LocationID = @MiLocationID AND w.WorkerName = a.WorkerName
