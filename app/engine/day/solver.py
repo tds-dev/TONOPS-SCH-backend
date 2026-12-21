@@ -5,15 +5,15 @@
   * 同一オーダー×同一工程区分で作業者変数・リソース変数を1組共有する（ハイブリッド方式）
   * 作業者の出勤可能日（全休除外・半休は出勤扱い）と工程の許可曜日を守る
   * 同一オーダーの隣接工程は MinLagDays / MaxLagDays の稼働日間隔を守る
-  * 作業者×稼働日ごとの1日作業台数上限（工程区分先頭工程のみカウント、部品分譲除外。当日使用リソースの1日上限が小さい場合はそちらを優先）を守る
-  * リソース候補がある工程は1オーダー数量が同時作業台数上限（Capacity）以下の候補リソースを1つ割り当て、リソースの1日稼働上限数量（工程区分先頭工程のみカウント、部品分譲除外）を守る
+  * 作業者・設備ごとに通常日は先頭工程、日別設定日は後続工程も含めて同一オーダー・工程区分を1日1回計上する
+  * 使用設備による作業者上限の引き下げと、1オーダーの同時作業台数上限を守る
   * ロック済みタスクは位置・作業者・リソースを固定する
 目的関数:
   * 未割付の最小化 ＞ 出荷日超過（出荷日−1稼働日超）の最小化 ＞
     標準日からの後ろ倒し（重）＞ 標準日からの前倒し（軽）＞ 安定性
 """
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any
@@ -23,7 +23,8 @@ from ortools.sat.python import cp_model
 from app.core.timeutil import weekday_number
 from app.engine.common.result import SAssignment
 from app.engine.common.solver_utils import SolveResult, priority_factor, solve_model
-from app.engine.day.problem import DayProblem, DayTask, minimum_daily_limit
+from app.engine.day.evaluate import DailyLoads, collect_daily_loads
+from app.engine.day.problem import DayProblem, DayTask, GroupKey, minimum_daily_limit
 
 # 日次バケット方式の既定評価重み（前倒し優先・後ろ倒しは出荷日−1稼働日まで許容）。
 DAY_DEFAULT_WEIGHTS = {
@@ -54,9 +55,9 @@ class _DayTaskVars:
     end_day: Any  # IntVar
     # worker_id -> BoolVar（非ロックタスクは同一オーダー×工程区分の共有変数を参照）
     worker_vars: dict[int, Any] = field(default_factory=dict)
-    # (worker_id, start_day_idx) -> BoolVar（1日台数上限カウント対象の工程のみ作成）
+    # (worker_id, start_day_idx) -> BoolVar（通常日の計上対象工程のみ作成）
     slot_vars: dict[tuple[int, int], Any] = field(default_factory=dict)
-    # start_day_idx -> BoolVar（1日台数上限カウント不要な工程の開始日変数）
+    # start_day_idx -> BoolVar（後続工程などの開始日変数）
     day_vars: dict[int, Any] = field(default_factory=dict)
     # resource_id -> BoolVar（リソース必須工程のみ作成、非ロックは区分共有変数を参照）
     resource_vars: dict[int, Any] = field(default_factory=dict)
@@ -113,13 +114,6 @@ def _slot_allowed(problem: DayProblem, task: DayTask, worker_id: int, start_day:
         if holidays is not None and holidays > task.max_holidays_after:
             return False
     return True
-
-
-# 同一作業者・同一リソースを共有する単位キーを返す（区分未指定の工程は単独扱い）。
-def _group_key(task: DayTask) -> tuple[Any, ...]:
-    if task.process_group_id is not None:
-        return ("group", task.order_id, task.process_group_id)
-    return ("task", task.id)
 
 
 # グループキーから CP-SAT 変数名に埋め込む短い識別子を作る。
@@ -186,7 +180,7 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
         if task.product_process_id is None and task.lock is None:
             _add_unschedulable_task(ctx, task, f"{task.name} は計画ボードで手動配置してください。")
             continue
-        grouped[_group_key(task)].append(task)
+        grouped[task.group_key].append(task)
 
     for gkey, gtasks in grouped.items():
         gtasks.sort(key=lambda t: (t.sequence_number, t.id))
@@ -323,7 +317,7 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
             )
 
             if task.counts_for_daily_cap:
-                # 1日台数上限カウント対象の工程（区分先頭工程）のみ (作業者×開始日) の変数を作成する。
+                # 通常日の計上対象となる先頭工程のみ (作業者×開始日) の変数を作成する。
                 by_worker: dict[int, list[Any]] = defaultdict(list)
                 all_slots: list[tuple[int, Any]] = []
                 for wid, days in valid_by_worker.items():
@@ -343,7 +337,7 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
                     else:
                         m.Add(sched + wv <= 1)
             else:
-                # 1日台数上限カウント不要な後続工程などは開始日変数のみを作成し、変数の掛け算爆発を防ぐ。
+                # 後続工程は開始日だけを持ち、担当先との組み合わせは日別設定日に限って作成する。
                 all_valid_days = sorted({d for days in valid_by_worker.values() for d in days})
                 for d in all_valid_days:
                     tv.day_vars[d] = m.NewBoolVar(f"dd_{task.id}_{d}")
@@ -487,44 +481,92 @@ def _add_dependencies(ctx: _DayBuildContext) -> None:
                 m.Add(b.start_day <= a.end_day + dep.max_lag_days).OnlyEnforceIf(both)
 
 
-# 作業者×稼働日ごとの1日作業台数上限制約を追加する（先頭工程のみカウント、部品分譲除外）。
+def _exception_day_slots(
+    ctx: _DayBuildContext, locked: DailyLoads, *, for_resource: bool,
+) -> Iterator[tuple[int, int, _DayTaskVars, Any]]:
+    """日別設定日について、固定済みの数量に追加する担当先・日・代表工程・計上条件を返す。"""
+    p, m = ctx.problem, ctx.model
+    targets = p.resources if for_resource else p.workers
+    counted = locked.resource_groups if for_resource else locked.worker_groups
+    days_by_target = {
+        target.id: target.daily_quantity_exceptions
+        for target in targets.values() if target.daily_quantity_exceptions
+    }
+    if not days_by_target:
+        return
+
+    # 同じオーダー・工程区分の非固定工程は担当先の選択変数を共有する。
+    grouped: dict[GroupKey, list[_DayTaskVars]] = defaultdict(list)
+    for tv in ctx.task_vars.values():
+        if tv.task.lock is not None:
+            continue
+        if not tv.worker_vars or (for_resource and not tv.resource_vars):
+            continue
+        order = p.orders.get(tv.task.order_id)
+        if order is None or order.exclude_from_daily_cap or order.quantity_scaled <= 0:
+            continue
+        grouped[tv.task.group_key].append(tv)
+
+    for group, tasks in grouped.items():
+        # 各区分の担当先は共通なので、対象日ごとに工程の有無を先にまとめる。
+        representative = tasks[0]
+        choices = representative.resource_vars if for_resource else representative.worker_vars
+        targets_by_day: dict[int, list[int]] = defaultdict(list)
+        for target_id in choices:
+            for day in days_by_target.get(target_id, ()):
+                if (target_id, day, group) not in counted:
+                    targets_by_day[day].append(target_id)
+
+        for day, target_ids in targets_by_day.items():
+            day_vars = []
+            for tv in tasks:
+                day_active = _task_day_active_vars(ctx, tv).get(day)
+                if day_active is not None:
+                    day_vars.append(day_active)
+            if not day_vars:
+                continue
+            tag = f"{'r' if for_resource else 'w'}_{_group_tag(group)}_{day}"
+            # 複数工程が同じ日に重なっても、最大値は1なので区分の数量を一度だけ加える。
+            active = day_vars[0]
+            if len(day_vars) > 1:
+                active = m.NewBoolVar(f"dexc_active_{tag}")
+                m.AddMaxEquality(active, day_vars)
+            for target_id in target_ids:
+                # 当日の作業と担当先の選択が両方成立するときだけ数量を加える。
+                used = m.NewBoolVar(f"dexc_used_{tag}_{target_id}")
+                m.AddMinEquality(used, [active, choices[target_id]])
+                yield target_id, day, representative, used
+
+
+# 作業者×稼働日ごとの1日作業台数上限制約を追加する。
 # 当日使用するリソースの1日上限が作業者上限より小さい場合は、そのリソース上限へ作業者の1日合計上限を引き下げる。
-def _add_daily_capacity(ctx: _DayBuildContext) -> None:
+def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
     m, p = ctx.model, ctx.problem
-    # (worker_id, day_idx) ごとにロック済み台数・ロック済み使用リソース最小上限・非ロック変数項を集計する。
-    locked_qty: dict[tuple[int, int], int] = defaultdict(int)
-    locked_res_cap: dict[tuple[int, int], int] = {}
+    locked_qty = fixed.worker_qty
     free_terms: dict[tuple[int, int], list[tuple[Any, int]]] = defaultdict(list)
     # (worker_id, day_idx, resource_id) ごとに「その作業者がその日にそのリソースを使う条件」を収集する。
     free_worker_res_slots: dict[tuple[int, int, int], list[tuple[Any, Any]]] = defaultdict(list)
 
+    # 日別設定日は先頭・後続をまとめ、通常日の集計からは除く。
+    for wid, d, tv, used in _exception_day_slots(ctx, fixed, for_resource=False):
+        free_terms[(wid, d)].append((used, p.orders[tv.task.order_id].quantity_scaled))
+        for rid, selected in tv.resource_vars.items():
+            free_worker_res_slots[(wid, d, rid)].append((used, selected))
+
     for tv in ctx.task_vars.values():
         task = tv.task
-        if not task.counts_for_daily_cap:
+        if task.lock is not None or not task.counts_for_daily_cap:
             continue
         order = p.orders.get(task.order_id)
         if order is None or order.quantity_scaled <= 0:
             continue
         qty = order.quantity_scaled
-        if task.lock is not None:
-            lk = task.lock
-            resource = p.resources.get(lk.resource_id) if task.counts_for_resource_cap else None
-            for d in range(lk.start_day, lk.end_day + 1):
-                if 0 <= d < p.num_days:
-                    locked_qty[(lk.worker_id, d)] += qty
-                    lk_res_cap = resource.daily_limit(d) if resource is not None else None
-                    if lk_res_cap is not None:
-                        prev_cap = locked_res_cap.get((lk.worker_id, d))
-                        locked_res_cap[(lk.worker_id, d)] = (
-                            lk_res_cap if prev_cap is None else min(prev_cap, lk_res_cap)
-                        )
-            continue
 
         # 作業者×稼働日ごとの占有スロットを集計し、台数合計とリソース上限引き下げの両方に使用する。
         worker_day_slots: dict[tuple[int, int], list[Any]] = defaultdict(list)
         for (wid, start_d), x in tv.slot_vars.items():
             for d in range(start_d, start_d + task.duration_days):
-                if 0 <= d < p.num_days:
+                if 0 <= d < p.num_days and d not in p.workers[wid].daily_quantity_exceptions:
                     free_terms[(wid, d)].append((x, qty))
                     worker_day_slots[(wid, d)].append(x)
 
@@ -550,7 +592,8 @@ def _add_daily_capacity(ctx: _DayBuildContext) -> None:
         worker = p.workers.get(wid)
         if worker is None:
             continue
-        base_cap = minimum_daily_limit(worker.daily_limit(d), locked_res_cap.get((wid, d)))
+        fixed_limit = fixed.worker_min_resource.get((wid, d))
+        base_cap = minimum_daily_limit(worker.daily_limit(d), fixed_limit[0] if fixed_limit else None)
         base_caps[(wid, d)] = base_cap
         if base_cap is None:
             continue
@@ -613,37 +656,32 @@ def _task_day_active_vars(ctx: _DayBuildContext, tv: _DayTaskVars) -> dict[int, 
     return active_by_day
 
 
-# リソース×稼働日ごとの1日稼働上限数量（DailyCapacityQuantity）制約を追加する（工程区分先頭工程のみカウント、部品分譲除外）。
-def _add_resource_daily_capacity(ctx: _DayBuildContext) -> None:
+# 設備の日別設定は担当作業者の日別設定と独立して適用する。
+def _add_resource_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
     m, p = ctx.model, ctx.problem
-    locked_qty: dict[tuple[int, int], int] = defaultdict(int)
+    locked_qty = fixed.resource_qty
     free_qty_terms: dict[tuple[int, int], list[tuple[Any, int]]] = defaultdict(list)
 
+    for rid, d, tv, used in _exception_day_slots(ctx, fixed, for_resource=True):
+        free_qty_terms[(rid, d)].append((used, p.orders[tv.task.order_id].quantity_scaled))
+
+    # 通常日は従来どおり先頭工程だけを計上する。
     for tv in ctx.task_vars.values():
         task = tv.task
-        # 1工程区分につき1回だけリソース日上限を消費するため、対象外工程は集計しない。
-        if not task.counts_for_resource_cap:
+        if task.lock is not None or not task.counts_for_resource_cap:
             continue
         order = p.orders.get(task.order_id)
         if order is None or order.quantity_scaled <= 0:
             continue
         qty = order.quantity_scaled
 
-        if task.lock is not None:
-            lk = task.lock
-            if lk.resource_id is None:
-                continue
-            for d in range(lk.start_day, lk.end_day + 1):
-                if 0 <= d < p.num_days:
-                    locked_qty[(lk.resource_id, d)] += qty
-            continue
-
         if not tv.resource_vars:
             continue
-        # 通常値または当日の例外値がある候補だけを集計する。
+        # 日別設定日は上で計上済みのため、通常上限のある日だけを集計する。
         for d, day_act in _task_day_active_vars(ctx, tv).items():
             for rid, rv in tv.resource_vars.items():
-                if rid not in p.resources or p.resources[rid].daily_limit(d) is None:
+                resource = p.resources.get(rid)
+                if resource is None or resource.daily_capacity_qty is None or d in resource.daily_quantity_exceptions:
                     continue
                 # リソース選択（rv）と稼働日占有（day_act）の論理積を線形制約で表現する。
                 used = m.NewBoolVar(f"dru_{task.id}_{rid}_{d}")
@@ -736,7 +774,7 @@ def _add_grouping_penalties(ctx: _DayBuildContext, grouping_w: int) -> None:
     # 同一オーダー×同一工程区分ごとにまとめ単位を組み立てる。
     by_order_group: dict[tuple[Any, ...], list[_DayTaskVars]] = defaultdict(list)
     for tv in ctx.task_vars.values():
-        by_order_group[_group_key(tv.task)].append(tv)
+        by_order_group[tv.task.group_key].append(tv)
 
     by_res_axis: dict[tuple[tuple[Any, ...], int], list[_GroupingUnit]] = defaultdict(list)
     by_prod_axis: dict[tuple[tuple[Any, ...], int], list[_GroupingUnit]] = defaultdict(list)
@@ -957,13 +995,31 @@ def _add_objective(ctx: _DayBuildContext) -> None:
         m.Minimize(sum(coef * expr for expr, coef in ctx.objective))
 
 
+# 固定済みの工程を検証・ボードと同じ形式に揃え、同日・同区分の数量を一度だけ差し引く。
+def _locked_assignments(problem: DayProblem) -> list[SAssignment]:
+    return [
+        SAssignment(
+            task_id=t.id,
+            resource_id=t.lock.resource_id,
+            start=t.lock.start_day,
+            end=t.lock.end_day,
+            setup=0,
+            locked=True,
+            worker_id=t.lock.worker_id,
+        )
+        for t in problem.tasks.values()
+        if t.lock is not None
+    ]
+
+
 # DayProblem から日次バケット用の CP-SAT モデルを構築する。
 def build_day_model(problem: DayProblem) -> _DayBuildContext:
     ctx = _DayBuildContext(problem=problem, model=cp_model.CpModel())
     _add_tasks(ctx)
     _add_dependencies(ctx)
-    _add_daily_capacity(ctx)
-    _add_resource_daily_capacity(ctx)
+    fixed = collect_daily_loads(problem, _locked_assignments(problem))
+    _add_daily_capacity(ctx, fixed)
+    _add_resource_daily_capacity(ctx, fixed)
     _add_objective(ctx)
     return ctx
 
@@ -977,19 +1033,7 @@ def solve_day_problem(
     max_time_seconds: float | None = None,
 ) -> SolveResult:
     if problem.num_days == 0:
-        locked_out = [
-            SAssignment(
-                task_id=t.id,
-                resource_id=t.lock.resource_id,
-                start=t.lock.start_day,
-                end=t.lock.end_day,
-                setup=0,
-                locked=True,
-                worker_id=t.lock.worker_id,
-            )
-            for t in problem.tasks.values()
-            if t.lock is not None
-        ]
+        locked_out = _locked_assignments(problem)
         return SolveResult(
             "OPTIMAL", 0.0, 0.0, 0.0, locked_out, ["計画期間内に稼働日がありません"],
             stop_reason="NO_WORKING_DAYS",

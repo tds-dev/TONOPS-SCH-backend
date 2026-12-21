@@ -13,9 +13,11 @@ from app.core.config import get_settings
 from app.core.timeutil import to_jst_naive, as_jst, weekday_number
 from app.engine.common.constants import DAY_NAMES
 from app.engine.common.kpi_keys import normalize_kpis
+from app.engine.day.evaluate import collect_daily_loads
 from app.engine.day.problem import DayTask, QTY_SCALE, minimum_daily_limit
 from app.engine.day.snapshot import build_day_problem
 from app.engine.minute.snapshot import build_problem
+from app.engine.solve import day_assignments_from_rows
 from app.models.masters import (
     CalculationSetting,
     Location,
@@ -409,30 +411,8 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "cells": cells,
         })
 
-    # 作業者×稼働日ごとの1日作業台数負荷と、当日使用リソースによる最小上限を集計（日上限カウント対象の先頭工程のみ）
-    load_scaled: dict[tuple[int, int], int] = defaultdict(int)
-    worker_res_min_cap: dict[tuple[int, int], int] = {}
-    for a in assign_rows:
-        if a.WorkerID is None:
-            continue
-        task = problem.tasks.get(a.TaskID)
-        if task is None or not task.counts_for_daily_cap:
-            continue
-        dorder = problem.orders.get(task.order_id)
-        if dorder is None or dorder.quantity_scaled <= 0:
-            continue
-        s_idx = problem.dt_to_day_idx(a.StartAt)
-        e_idx = problem.end_dt_to_day_idx(a.EndAt)
-        if s_idx is None or e_idx is None:
-            continue
-        resource = problem.resources.get(a.ResourceID) if task.counts_for_resource_cap else None
-        for d_idx in range(s_idx, e_idx + 1):
-            if 0 <= d_idx < problem.num_days:
-                load_scaled[(a.WorkerID, d_idx)] += dorder.quantity_scaled
-                res_cap = resource.daily_limit(d_idx) if resource is not None else None
-                if res_cap is not None:
-                    prev_cap = worker_res_min_cap.get((a.WorkerID, d_idx))
-                    worker_res_min_cap[(a.WorkerID, d_idx)] = res_cap if prev_cap is None else min(prev_cap, res_cap)
+    # 保存前の検証と同じ日別計上結果を作業者・設備の両サマリに使う。
+    daily_loads = collect_daily_loads(problem, day_assignments_from_rows(problem, assign_rows))
 
     working_days_view = [
         {
@@ -449,8 +429,9 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         max_qty = round(w.max_daily_qty / QTY_SCALE, 3) if w.max_daily_qty is not None else None
         loads_by_date: dict[str, dict] = {}
         for d_idx, d in enumerate(problem.working_days):
-            used_s = load_scaled.get((w.id, d_idx), 0)
-            res_min_s = worker_res_min_cap.get((w.id, d_idx))
+            used_s = daily_loads.worker_qty.get((w.id, d_idx), 0)
+            res_limit = daily_loads.worker_min_resource.get((w.id, d_idx))
+            res_min_s = res_limit[0] if res_limit is not None else None
             worker_cap = w.daily_limit(d_idx)
             eff_cap_s = minimum_daily_limit(worker_cap, res_min_s)
             limited_by_resource = res_min_s is not None and (worker_cap is None or res_min_s < worker_cap)
@@ -483,45 +464,14 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         }
         for r in problem.resources.values()
     ]
-    res_qty_scaled: dict[tuple[int, int], int] = defaultdict(int)
-    res_cnt: dict[tuple[int, int], int] = defaultdict(int)
-    res_over_batch: set[tuple[int, int]] = set()
-    for a in assign_rows:
-        if a.ResourceID is None or a.ResourceID not in problem.resources:
-            continue
-        task = problem.tasks.get(a.TaskID)
-        if task is None:
-            continue
-        dorder = problem.orders.get(task.order_id)
-        qty_s = dorder.quantity_scaled if dorder is not None and dorder.quantity_scaled > 0 else 0
-        s_idx = problem.dt_to_day_idx(a.StartAt)
-        e_idx = problem.end_dt_to_day_idx(a.EndAt)
-        if s_idx is None or e_idx is None:
-            continue
-        res_obj = problem.resources[a.ResourceID]
-        # 1オーダー数量が同時作業台数上限を超過する割付がある日は超過フラグを立てる。
-        batch_over = task.requires_resource and res_obj.capacity_qty is not None and qty_s > res_obj.capacity_qty
-        # 1日の台数負荷は1工程区分につき1回のみ、日上限対象製品（部品分譲除外）だけ集計する。
-        counts_daily = task.counts_for_resource_cap
-        if not counts_daily and not batch_over:
-            continue
-        for d_idx in range(s_idx, e_idx + 1):
-            if 0 <= d_idx < problem.num_days:
-                if counts_daily:
-                    res_cnt[(a.ResourceID, d_idx)] += 1
-                    if qty_s > 0:
-                        res_qty_scaled[(a.ResourceID, d_idx)] += qty_s
-                if batch_over:
-                    res_over_batch.add((a.ResourceID, d_idx))
-
     resource_loads = []
     for r in problem.resources.values():
         max_qty = round(r.daily_capacity_qty / QTY_SCALE, 3) if r.daily_capacity_qty is not None else None
         cap_qty = round(r.capacity_qty / QTY_SCALE, 3) if r.capacity_qty is not None else None
         r_loads_by_date: dict[str, dict] = {}
         for d_idx, d in enumerate(problem.working_days):
-            used_s = res_qty_scaled.get((r.id, d_idx), 0)
-            used_c = res_cnt.get((r.id, d_idx), 0)
+            used_s = daily_loads.resource_qty.get((r.id, d_idx), 0)
+            used_c = len(daily_loads.resource_tasks.get((r.id, d_idx), ()))
             cap = r.daily_limit(d_idx)
             over_qty = cap is not None and used_s > cap
             r_loads_by_date[d.isoformat()] = {
@@ -529,7 +479,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                 "usedCount": used_c,
                 "effectiveDailyCapacityQuantity": round(cap / QTY_SCALE, 3) if cap is not None else None,
                 "dailyQuantityException": d_idx in r.daily_quantity_exceptions,
-                "over": over_qty or ((r.id, d_idx) in res_over_batch),
+                "over": over_qty or ((r.id, d_idx) in daily_loads.over_batch),
             }
         resource_loads.append({
             "resourceId": r.id,

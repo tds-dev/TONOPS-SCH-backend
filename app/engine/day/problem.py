@@ -11,6 +11,9 @@ from decimal import Decimal
 # 数量・1日作業台数上限（NUMERIC(18,3)）を整数で扱うための倍率。
 QTY_SCALE = 1000
 
+# 工程区分のあるタスクはオーダーと区分、区分のないタスクはタスクIDで識別する。
+GroupKey = tuple[str, int, int] | tuple[str, int]
+
 
 # Decimalやfloatの数量を整数スケール値（1000倍）へ変換する。
 def scale_qty(value: Decimal | float | int | None) -> int:
@@ -123,9 +126,9 @@ class DayTask:
     process_group_id: int | None = None
     # 工程区分の先頭工程（または単独工程）ならTrue。1工程区分につき1回だけ評価する項目に使用。
     is_group_head: bool = True
-    # 工程区分の先頭工程かつ日上限対象製品の場合のみTrue。
+    # 通常日の作業者上限は先頭工程で計上する。日別設定日は後続工程も対象。
     counts_for_daily_cap: bool = True
-    # 工程区分の先頭工程かつ日上限対象製品・リソース必須工程の場合のみTrue（1工程区分につき1回だけリソース日上限へカウント）。
+    # 通常日の設備上限は設備が必要な先頭工程で計上する。
     counts_for_resource_cap: bool = True
     # 「出荷日何日前を作業日目安とするか」と、出荷日から逆算した標準作業日（拡張稼働日インデックス）。
     standard_offset_days: int | None = None
@@ -149,6 +152,13 @@ class DayTask:
     deadline_day_idx: int | None = None
     lock: DayLock | None = None
     hint: DayLock | None = None
+
+    @property
+    def group_key(self) -> GroupKey:
+        """同一オーダーの工程区分を識別する。区分未設定の工程は個別に数える。"""
+        if self.process_group_id is not None:
+            return ("group", self.order_id, self.process_group_id)
+        return ("task", self.id)
 
 
 @dataclass

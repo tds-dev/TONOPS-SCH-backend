@@ -517,7 +517,7 @@ def build_day_problem(
     if calculation_inputs is not None:
         calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
 
-    # ---- 各オーダー×各工程区分で最小SequenceNumber（日上限カウント対象の先頭工程）を特定する
+    # ---- 各オーダー×各工程区分で最小SequenceNumber（通常日に計上する先頭工程）を特定する
     first_seq_by_order_group: dict[tuple[int, int], int] = {}
     for t in task_rows:
         pp = processes.get(t.ProductProcessID) if t.ProductProcessID is not None else None
@@ -588,11 +588,11 @@ def build_day_problem(
                 elif pp.IsInspectionReportTargetFlag and std_day_idx is None:
                     std_day_idx = report_target_idx
 
-        # 工程区分の先頭工程（または単独工程）かつ通常製品・数量>0のみ1日台数上限にカウントする。
+        # 通常日の計上対象を決める。日別設定による後続工程の計上は割付先と稼働日ごとに判定する。
         is_group_head = pg_id is None or first_seq_by_order_group.get((t.OrderID, pg_id)) == seq
         counts_cap = is_group_head and (not dorder.exclude_from_daily_cap) and (dorder.quantity_scaled > 0)
         requires_res = pp.ProductProcessID in process_requires_resource if pp is not None else False
-        # リソースの1日上限消費も作業者と同じく、区分先頭工程かつ日上限除外製品以外・数量>0のみ対象にする。
+        # 設備の通常上限は設備が必要な先頭工程で消費する。
         counts_res_cap = counts_cap and requires_res
 
         # 工程のない手動タスクはスキルマップを参照できないため、同じ拠点の役割から配置先を選ぶ。
