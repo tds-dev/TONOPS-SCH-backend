@@ -40,7 +40,7 @@ def validate_resource_location_write(db: Session, original: Resource | None, val
         capacity = Decimal(str(values["MaxConcurrency"]))
         if (not capacity.is_finite() or capacity < 1 or capacity > Decimal("9999999.99")
                 or capacity != capacity.quantize(Decimal("0.01"))):
-            raise HTTPException(422, "同時作業数は1～9999999.99、小数点以下2桁以内で入力してください。")
+            raise HTTPException(422, "最大同時作業数は1～9999999.99、小数点以下2桁以内で入力してください。")
     # 未送信なら既存値を保持し、NULLの送信は上限設定の解除として受け付ける。
     if "DailyCapacityHours" in values and values["DailyCapacityHours"] is not None:
         hours = Decimal(str(values["DailyCapacityHours"]))
@@ -48,11 +48,11 @@ def validate_resource_location_write(db: Session, original: Resource | None, val
         if (not hours.is_finite() or hours < 0 or hours > Decimal("999.99")
                 or hours != hours.quantize(Decimal("0.01"))):
             raise HTTPException(422, "一日における稼働上限時間は0～999.99時間、小数点以下2桁以内で入力してください。")
-    # 1日の稼働上限数量はNULLを許可し、指定時のみ1以上の整数を確認する。
+    # 台数上限/日はNULLを許可し、指定時のみ1以上の整数を確認する。
     if "DailyCapacityQuantity" in values and values["DailyCapacityQuantity"] is not None:
         quantity = values["DailyCapacityQuantity"]
         if isinstance(quantity, bool) or not isinstance(quantity, int) or not 1 <= quantity <= 2147483647:
-            raise HTTPException(422, "1日の稼働上限数量は1～2147483647の整数で入力してください。")
+            raise HTTPException(422, "台数上限/日は1～2147483647の整数で入力してください。")
 
 
 # 保存・計算読込で同じ時刻確認を使い、同日内の勤務だけを受け付ける。

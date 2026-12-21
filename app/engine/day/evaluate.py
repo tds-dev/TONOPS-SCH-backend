@@ -117,7 +117,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 if res is not None and res.capacity_qty is not None and order_qty > res.capacity_qty:
                     out.append(Violation(
                         "HARD", "RESOURCE_CAPACITY_EXCEEDED",
-                        f"{task.name} の数量（{fmt_qty(order_qty)}台）が {res.name} の同時作業数上限"
+                        f"{task.name} の数量（{fmt_qty(order_qty)}台）が {res.name} の最大同時作業数"
                         f"（{fmt_qty(res.capacity_qty)}台）を超過しています",
                         task_id=task.id,
                     ))

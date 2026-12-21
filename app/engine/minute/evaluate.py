@@ -65,7 +65,7 @@ def check_schedule(problem: Problem, assignments: list[SAssignment]) -> list[Vio
                 if len(active_ends) >= res.capacity:
                     out.append(Violation(
                         "HARD", "OVERLAP",
-                        f"{res.name} で {fmt(problem, occupied_start)} に同時作業数の上限 {res.capacity} 件を超えています"
+                        f"{res.name} で {fmt(problem, occupied_start)} に最大同時作業数 {res.capacity} 件を超えています"
                         f"（同時 {len(active_ends) + 1} 件）",
                         task_id=cur.task_id,
                     ))
