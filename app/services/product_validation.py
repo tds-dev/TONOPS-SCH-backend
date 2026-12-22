@@ -105,31 +105,31 @@ def validate_product_process_write(db: Session, original: ProductProcess | None,
         _integer(maximum, "最大待ち時間")
         if maximum < minimum:
             raise HTTPException(422, "最大待ち時間は最小待ち時間以上にしてください。")
-    # 日単位計算の「出荷日何日前を作業日目安とするか」・所要稼働日数・稼働日間隔を検証する。
+    # 日単位計算の「作業日目安(出荷何日前)」・所要稼働日数・稼働日間隔を検証する。
     standard_offset = _value(original, values, "StandardOffsetDays")
     if standard_offset is not None:
-        _integer(standard_offset, "出荷日何日前を作業日目安とするか")
+        _integer(standard_offset, "作業日目安(出荷何日前)")
     duration_days = _value(original, values, "DurationDays", 1)
     _integer(duration_days, "所要稼働日数", 1)
     min_lag_days = _value(original, values, "MinLagDays", 0)
     max_lag_days = _value(original, values, "MaxLagDays")
-    _integer(min_lag_days, "次工程までの最小稼働日間隔")
+    _integer(min_lag_days, "次工程までの最小間隔(日)")
     if max_lag_days is not None:
-        _integer(max_lag_days, "次工程までの最大稼働日間隔")
+        _integer(max_lag_days, "次工程までの最大間隔(稼働日)")
         if max_lag_days < min_lag_days:
-            raise HTTPException(422, "最大稼働日間隔は最小稼働日間隔以上にしてください。")
+            raise HTTPException(422, "次工程までの最大間隔(稼働日)は次工程までの最小間隔(日)以上にしてください。")
     # 終了直後の最大許容連休日数を検証する。NULLは制限なし。
     max_holidays_after = _value(original, values, "MaxHolidaysAfter")
     if max_holidays_after is not None:
-        _integer(max_holidays_after, "次の工程を開始するまでに連続してもよい休日数（休日＋担当者年休）")
-    # 検査成績書対象工程フラグは明示した真偽値だけを受け付ける。
+        _integer(max_holidays_after, "次工程までの許容連休日数")
+    # 検査成績書発行可能工程フラグは明示した真偽値だけを受け付ける。
     report_target = _value(original, values, "IsInspectionReportTargetFlag", False)
     if not isinstance(report_target, bool):
-        raise HTTPException(422, "検査成績書の完了対象工程フラグはtrueまたはfalseで指定してください。")
-    # 工程の1日上限除外フラグは明示した真偽値だけを受け付ける。
+        raise HTTPException(422, "検査成績書発行可能工程はtrueまたはfalseで指定してください。")
+    # 工程の夜間実行（1日上限除外）フラグは明示した真偽値だけを受け付ける。
     exclude_cap = _value(original, values, "ExcludeFromDailyCap", False)
     if not isinstance(exclude_cap, bool):
-        raise HTTPException(422, "日上限除外フラグはtrueまたはfalseで指定してください。")
+        raise HTTPException(422, "夜間実行はtrueまたはfalseで指定してください。")
     # 工程番号の重複は専用保存処理で交換する。範囲は製品の工程数に合わせて確認する。
     validate_weekday_settings(original, values)
     validate_process_time(original, values)
