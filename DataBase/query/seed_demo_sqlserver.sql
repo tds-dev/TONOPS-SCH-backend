@@ -1,7 +1,7 @@
 -- 初期データ一括登録SQL（LocationID=1: センシング 12月分割付試験データ / LocationID=2: 先端半導体MIテクノロジー（以下MI）の日単位計算設定2件・役割7件・作業者2名・工程区分3件・2製品6工程・2案件6タスク / LocationID=3: パン工場デモデータ）。
 -- SSMSの手動実行と、python -m DataBase.setup_database のSQL Server初期設定で共用する。
 -- 通常は空のDBに全拠点を登録する。既存DBでMIだけを反映する場合は下の @UpdateMiOnly を1にする。
--- センシング（日単位モード）: 40製品・244工程・設備候補38件（M_ProductProcessGroupResources）・作業者6名・リソース担当作業者6件（M_ResourceWorkers）・工程区分スキルマップ606件（M_WorkerProcessGroupSkillMap、上田の優先割当2件含む）・月～金稼働・例外休日6日・日別上限例外（作業者12件・リソース10件）・159オーダー（部品分譲・活性炭を除く6台以上を5台分割し全角枝番付与、検査成績書納期1件設定）・985タスク。
+-- センシング（日単位モード）: 40製品・244工程・設備候補38件（M_ProductProcessGroupResources）・作業者6名・リソース担当作業者6件（M_ResourceWorkers）・工程区分スキルマップ606件（M_WorkerProcessGroupSkillMap、上田の優先割当2件含む）・月～金稼働・例外休日6日・日別上限例外（作業者12件・リソース10件）・作業負荷除外1件（M_WorkerExcludeProcessGroupDailyCap）・159オーダー（部品分譲・活性炭を除く6台以上を5台分割し全角枝番付与、検査成績書納期1件設定）・985タスク。
 -- パン工場（分単位モード）: 既存デモデータ一式（6製品・18工程・6設備・3作業者・7オーダー・21タスク・下書き計画2件・割付39件・KPI 14件）。
 USE [TONOPS-SCH];
 GO
@@ -703,6 +703,10 @@ INSERT INTO [M_WorkerDailyQuantityExceptions] ([WorkerID], [StartDate], [EndDate
     (4, '2027-01-04', '2027-01-04', 8.000, NULL, '2026-11-29T00:00:00.0000000', N'seed'),
     (5, '2027-01-04', '2027-01-04', 8.000, NULL, '2026-11-29T00:00:00.0000000', N'seed'),
     (6, '2027-01-04', '2027-01-04', 8.000, NULL, '2026-11-29T00:00:00.0000000', N'seed');
+
+-- M_WorkerExcludeProcessGroupDailyCap: センシング作業者×工程区分の作業負荷除外1件（清川の電気調整は1日2台まで別枠、例外日は適用しない）
+INSERT INTO [M_WorkerExcludeProcessGroupDailyCap] ([WorkerID], [ProcessGroupID], [ExcludeQuantity], [ApplyOnExceptionDays], [Remarks], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy]) VALUES
+    (4, 2, 2.000, 0, N'電気調整は1日2台まで別枠', '2026-12-24T00:00:00.0000000', N'seed', NULL, NULL);
 
 -- M_ResourceDailyQuantityExceptions: センシングリソースの日別作業上限10件（2026-12-25 / 2027-01-04 各5設備）
 INSERT INTO [M_ResourceDailyQuantityExceptions] ([ResourceID], [StartDate], [EndDate], [DailyCapacityQuantity], [Remarks], [CreatedAt], [CreatedBy]) VALUES

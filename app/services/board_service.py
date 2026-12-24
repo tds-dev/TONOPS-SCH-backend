@@ -432,6 +432,8 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         loads_by_date: dict[str, dict] = {}
         for d_idx, d in enumerate(problem.working_days):
             used_s = daily_loads.worker_qty.get((w.id, d_idx), 0)
+            raw_used_s = daily_loads.worker_raw_qty.get((w.id, d_idx), 0)
+            excluded_s = daily_loads.worker_excluded_qty.get((w.id, d_idx), 0)
             res_limit = daily_loads.worker_min_resource.get((w.id, d_idx))
             res_min_s = res_limit[0] if res_limit is not None else None
             worker_cap = w.daily_limit(d_idx)
@@ -439,17 +441,31 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             limited_by_resource = res_min_s is not None and (worker_cap is None or res_min_s < worker_cap)
             loads_by_date[d.isoformat()] = {
                 "used": round(used_s / QTY_SCALE, 3),
+                "rawUsed": round(raw_used_s / QTY_SCALE, 3),
+                "excluded": round(excluded_s / QTY_SCALE, 3),
                 "available": d_idx in w.available_days,
                 "over": eff_cap_s is not None and used_s > eff_cap_s,
                 "effectiveMaxDailyQuantity": round(eff_cap_s / QTY_SCALE, 3) if eff_cap_s is not None else None,
                 "dailyQuantityException": d_idx in w.daily_quantity_exceptions,
                 "limitedByResource": limited_by_resource,
             }
+        # ボードツールチップおよびExcel出力用に、作業者の工程区分別作業負荷除外設定を併せて返す。
+        cap_exclusions = [
+            {
+                "processGroupId": rule.process_group_id,
+                "processGroupName": pg_map[rule.process_group_id].ProcessGroupName
+                if rule.process_group_id in pg_map else "",
+                "excludeQuantity": round(rule.exclude_qty / QTY_SCALE, 3),
+                "applyOnExceptionDays": rule.apply_on_exception_days,
+            }
+            for rule in sorted(w.process_group_cap_exclusions.values(), key=lambda r: r.process_group_id)
+        ]
         worker_loads.append({
             "workerId": w.id,
             "workerName": w.name,
             "groupName": gname,
             "dailyCapacityQuantity": max_qty,
+            "capExclusions": cap_exclusions,
             "loads": loads_by_date,
         })
 

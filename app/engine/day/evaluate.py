@@ -18,7 +18,14 @@ class DailyLoads:
     # 固定割付と同じ日に同一区分を追加する際も、計上済みの組み合わせを参照する。
     worker_groups: set[tuple[int, int, GroupKey]] = field(default_factory=set)
     resource_groups: set[tuple[int, int, GroupKey]] = field(default_factory=set)
+    # 作業者×日ごとの除外後実効負荷（1日上限判定・負荷率・ボード表示に使用）。
     worker_qty: dict[tuple[int, int], int] = field(default_factory=lambda: defaultdict(int))
+    # 作業者×日ごとの除外前の計上台数合計。
+    worker_raw_qty: dict[tuple[int, int], int] = field(default_factory=lambda: defaultdict(int))
+    # 作業者×日ごとに別枠として除外された台数合計。
+    worker_excluded_qty: dict[tuple[int, int], int] = field(default_factory=lambda: defaultdict(int))
+    # 作業者×日×工程区分ごとの除外前合計（ソルバーの固定負荷と非固定負荷の合算に使用）。
+    worker_pg_qty: dict[tuple[int, int, int | None], int] = field(default_factory=lambda: defaultdict(int))
     worker_last_task: dict[tuple[int, int], int] = field(default_factory=dict)
     worker_min_resource: dict[tuple[int, int], tuple[int, str]] = field(default_factory=dict)
     resource_qty: dict[tuple[int, int], int] = field(default_factory=lambda: defaultdict(int))
@@ -51,7 +58,8 @@ def collect_daily_loads(problem: DayProblem, assignments: list[SAssignment]) -> 
                 worker_group = (worker.id, day, task.group_key)
                 if worker_group not in loads.worker_groups:
                     loads.worker_groups.add(worker_group)
-                    loads.worker_qty[worker_key] += order.quantity_scaled
+                    loads.worker_raw_qty[worker_key] += order.quantity_scaled
+                    loads.worker_pg_qty[(worker.id, day, task.process_group_id)] += order.quantity_scaled
                     loads.worker_last_task[worker_key] = task.id
                 # 作業者の実効上限には、計上対象の作業で使う設備の最小上限を反映する。
                 if resource:
@@ -67,6 +75,16 @@ def collect_daily_loads(problem: DayProblem, assignments: list[SAssignment]) -> 
                     loads.resource_groups.add(resource_group)
                     loads.resource_qty[resource_key] += order.quantity_scaled
                     loads.resource_tasks[resource_key].append(task.id)
+
+    # 工程区分別の合計から有効な除外台数を差し引き、超過分のみ作業者の実効負荷へ合算する。
+    for (wid, day, pg_id), pg_qty in loads.worker_pg_qty.items():
+        worker = problem.workers.get(wid)
+        excl = worker.daily_exclude_qty(day, pg_id) if worker is not None else 0
+        deducted = min(pg_qty, excl)
+        loads.worker_qty[(wid, day)] += pg_qty - deducted
+        if deducted > 0:
+            loads.worker_excluded_qty[(wid, day)] += deducted
+
     return loads
 
 
@@ -264,10 +282,12 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 if limited_by_res and res_cap_info is not None
                 else f"上限 {fmt_qty(effective_cap)}台"
             )
+            excluded_qty = loads.worker_excluded_qty.get((wid, d), 0)
+            excl_note = f"・別枠除外 {fmt_qty(excluded_qty)}台" if excluded_qty > 0 else ""
             out.append(Violation(
                 "HARD", "DAILY_CAPACITY_EXCEEDED",
                 f"{worker.name} の {problem.fmt_day(d)} 作業台数が上限を超過しています"
-                f"（{fmt_qty(total_qty)}台 / {limit_label}）",
+                f"（{fmt_qty(total_qty)}台 / {limit_label}{excl_note}）",
                 task_id=loads.worker_last_task[(wid, d)],
             ))
 

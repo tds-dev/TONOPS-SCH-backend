@@ -272,15 +272,20 @@ def execute_run(db: Session, run_id: int, session_factory: sessionmaker | None =
             feasible = False
             result.notes.append("下書きではない計画のため、既存の割付を保持しました。")
         if feasible and isinstance(problem, DayProblem) and run.Status == RUN_STATUS_CANCELLED:
-            # 中止の受付から探索停止までに上限が変更されたときは、古い条件で得た解を保存しない。
+            # 中止の受付から探索停止までに上限または作業負荷除外設定が変更されたときは、古い条件で得た解を保存しない。
             current = build_day_problem(db, plan, run_type)
-            if any(
+            cap_exceptions_changed = any(
                 {key: item.daily_quantity_exceptions for key, item in before.items() if item.daily_quantity_exceptions}
                 != {key: item.daily_quantity_exceptions for key, item in after.items() if item.daily_quantity_exceptions}
                 for before, after in ((problem.workers, current.workers), (problem.resources, current.resources))
-            ):
+            )
+            cap_exclusions_changed = (
+                {key: item.process_group_cap_exclusions for key, item in problem.workers.items() if item.process_group_cap_exclusions}
+                != {key: item.process_group_cap_exclusions for key, item in current.workers.items() if item.process_group_cap_exclusions}
+            )
+            if cap_exceptions_changed or cap_exclusions_changed:
                 feasible = False
-                result.notes.append("計算中止後に日別上限が変更されたため、既存の割付を保持しました。")
+                result.notes.append("計算中止後に日別上限または作業負荷除外設定が変更されたため、既存の割付を保持しました。")
         # 解がなかった場合や割付0件の解の場合に、前回の計画を消さない。
         if result.assignments:
             final_task_ids = {assignment.task_id for assignment in result.assignments}

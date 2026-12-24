@@ -38,6 +38,17 @@ def minimum_daily_limit(a: int | None, b: int | None) -> int | None:
     return min(a, b)
 
 
+@dataclass(frozen=True)
+class DayWorkerProcessGroupCapExclusion:
+    """作業者×工程区分ごとの作業負荷除外（別枠）設定。"""
+
+    process_group_id: int
+    # 1日あたり作業者上限から除外する台数（QTY_SCALE倍）。
+    exclude_qty: int
+    # Falseは通常日のみ除外適用、Trueは日別上限例外日にも除外適用。
+    apply_on_exception_days: bool = False
+
+
 @dataclass
 class DayWorker:
     """日単位計算で割付先となる作業者と、1日上限・出勤可能日。"""
@@ -52,10 +63,32 @@ class DayWorker:
     available_dates: list[date] = field(default_factory=list)
     # 指定期間に含まれる稼働日の上限。
     daily_quantity_exceptions: dict[int, int] = field(default_factory=dict)
+    # 工程区分IDごとの作業負荷除外（別枠）設定（JSON出力対応のためキーはint）。
+    process_group_cap_exclusions: dict[int, DayWorkerProcessGroupCapExclusion] = field(default_factory=dict)
 
     def daily_limit(self, day: int) -> int | None:
         """当日の例外値を優先し、該当しない日は通常値を使う。"""
         return self.daily_quantity_exceptions.get(day, self.max_daily_qty)
+
+    def daily_exclude_qty(self, day: int, process_group_id: int | None) -> int:
+        """指定日・指定工程区分で有効な1日除外台数（QTY_SCALE倍）を返す。"""
+        if process_group_id is None:
+            return 0
+        rule = self.process_group_cap_exclusions.get(process_group_id)
+        if rule is None:
+            return 0
+        if day in self.daily_quantity_exceptions and not rule.apply_on_exception_days:
+            return 0
+        return rule.exclude_qty
+
+    def active_cap_exclusions(self, day: int) -> dict[int, int]:
+        """指定日に有効な工程区分別の除外台数（process_group_id -> exclude_qty）を返す。"""
+        is_exception_day = day in self.daily_quantity_exceptions
+        return {
+            pg_id: rule.exclude_qty
+            for pg_id, rule in self.process_group_cap_exclusions.items()
+            if rule.exclude_qty > 0 and (not is_exception_day or rule.apply_on_exception_days)
+        }
 
 
 @dataclass

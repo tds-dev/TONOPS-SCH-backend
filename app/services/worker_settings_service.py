@@ -1,12 +1,15 @@
-"""作業者の通常稼働時間・例外休日・スキルマップの保存と、日別稼働時間の取得処理。"""
+"""作業者の通常稼働時間・例外休日・スキルマップ・作業負荷除外の保存と、日別稼働時間の取得処理。"""
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, Request
 from sqlalchemy import exists, false, select
 from sqlalchemy.orm import Session
 
+from app.engine.solve import refresh_day_plan_evaluation
 from app.models.masters import (
+    CalculationSetting,
     Calendar,
     Location,
     ProcessGroup,
@@ -15,10 +18,13 @@ from app.models.masters import (
     Worker,
     WorkerCalendar,
     WorkerCalendarException,
+    WorkerExcludeProcessGroupDailyCap,
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
+from app.models.transactions import Plan, RUN_STATUS_RUNNING, SolverRun
 from app.services.calendar_service import _validate_work_times, calendar_specs
+from app.services.plan_validation import lock_plan_location
 from app.services.product_validation import _value
 from app.services.worker_service import _locked_worker, validate_max_daily_quantity
 from app.services.worktime import (
@@ -293,3 +299,122 @@ def filter_worker_process_group_skill_maps(statement: Any, _request: Request) ->
             used_in_product,
         )
     )
+
+
+# 作業負荷除外の変更対象となる日単位の下書き計画を抽出し、計算中の競合を防ぐ。
+def _affected_day_draft_plans(db: Session, location_id: int) -> list[Plan]:
+    matching_plans = select(Plan).join(
+        CalculationSetting,
+        CalculationSetting.CalculationSettingID == Plan.CalculationSettingID,
+    ).where(
+        Plan.LocationID == location_id,
+        Plan.Status == "DRAFT",
+        CalculationSetting.TimeUnit == "DAY",
+    )
+    if db.scalar(select(SolverRun.RunID).where(
+        SolverRun.PlanID.in_(matching_plans.with_only_columns(Plan.PlanID)),
+        SolverRun.Status == RUN_STATUS_RUNNING,
+    ).limit(1)) is not None:
+        raise HTTPException(409, "計画を計算中です。計算が終わってから保存してください。")
+    return list(db.scalars(matching_plans.order_by(Plan.PlanID)))
+
+
+# 日単位拠点のロックを先に取得したうえで、対象作業者と日単位モードを検証する。
+def _lock_day_worker_for_cap(db: Session, worker_id: int | None) -> tuple[Worker, Location]:
+    worker = db.get(Worker, worker_id) if worker_id is not None else None
+    if worker is None or worker.DeleteFlag:
+        raise HTTPException(422, "有効な作業者を指定してください。")
+    # 日別上限APIと同じ順序（Location→Worker）でロックし、デッドロックを防ぐ。
+    location = lock_plan_location(db, worker.LocationID)
+    if location is None or location.DeleteFlag:
+        raise HTTPException(422, "有効な拠点の作業者を指定してください。")
+    if location.LocationTimeUnit != "DAY":
+        raise HTTPException(422, "作業負荷除外は日単位計算の拠点でのみ設定できます。")
+    worker = _locked_worker(db, worker)
+    return worker, location
+
+
+# 日単位計画向けの作業者×工程区分の作業負荷除外を保存し、下書き計画の評価を更新する。
+def save_worker_exclude_process_group_daily_cap(
+    db: Session, original: WorkerExcludeProcessGroupDailyCap | None, values: dict[str, Any], user: str
+) -> WorkerExcludeProcessGroupDailyCap:
+    worker_id = _value(original, values, "WorkerID")
+    worker, location = _lock_day_worker_for_cap(db, worker_id)
+    if original is not None:
+        db.refresh(original)
+        orig_worker = db.get(Worker, original.WorkerID)
+        if orig_worker is not None and orig_worker.LocationID != location.LocationID:
+            raise HTTPException(422, "別の拠点の作業者へ変更することはできません。")
+    group_id = _value(original, values, "ProcessGroupID")
+    group = db.get(ProcessGroup, group_id) if group_id is not None else None
+    if group is None or group.DeleteFlag or group.LocationID != location.LocationID:
+        raise HTTPException(422, "同じ拠点の有効な工程区分を指定してください。")
+    # 同じ作業者×工程区分の重複登録を保存前に防止する。
+    duplicate = db.scalar(select(WorkerExcludeProcessGroupDailyCap.WorkerExcludeProcessGroupDailyCapID).where(
+        WorkerExcludeProcessGroupDailyCap.WorkerID == worker_id,
+        WorkerExcludeProcessGroupDailyCap.ProcessGroupID == group_id,
+    ))
+    if duplicate is not None and (original is None or duplicate != original.WorkerExcludeProcessGroupDailyCapID):
+        raise HTTPException(409, "同じ作業者・工程区分の除外設定が登録済みです。一覧から編集してください。")
+    exclude_qty = _value(original, values, "ExcludeQuantity")
+    if exclude_qty is None or isinstance(exclude_qty, bool):
+        raise HTTPException(422, "1日除外台数は正の数量を小数第3位までで入力してください。")
+    validate_max_daily_quantity(exclude_qty, "1日除外台数")
+    if "ExcludeQuantity" in values:
+        values["ExcludeQuantity"] = Decimal(str(exclude_qty))
+    apply_on_exc = _value(original, values, "ApplyOnExceptionDays", False)
+    if not isinstance(apply_on_exc, bool):
+        raise HTTPException(422, "例外日適用フラグは真偽値で指定してください。")
+    _optional_text(original, values, "Remarks", "備考", 500)
+    plans = _affected_day_draft_plans(db, location.LocationID)
+    if original is None:
+        row = WorkerExcludeProcessGroupDailyCap(**values, CreatedBy=user)
+        db.add(row)
+    else:
+        for key, value in values.items():
+            setattr(original, key, value)
+        original.UpdatedBy = user
+        row = original
+    db.flush()
+    # 割付自体は保持しつつ、作業負荷除外の変更を既存下書き計画の評価へ反映する。
+    for plan in plans:
+        refresh_day_plan_evaluation(db, plan, user, daily_quantity_changed=True)
+    return row
+
+
+# 作業負荷除外を物理削除し、対象拠点の下書き計画の評価を更新する。
+def delete_worker_exclude_process_group_daily_cap(
+    db: Session, original: WorkerExcludeProcessGroupDailyCap, user: str
+) -> None:
+    worker = db.get(Worker, original.WorkerID)
+    plans: list[Plan] = []
+    if worker is not None:
+        location = lock_plan_location(db, worker.LocationID)
+        if location is not None and not location.DeleteFlag and location.LocationTimeUnit == "DAY":
+            plans = _affected_day_draft_plans(db, location.LocationID)
+    db.delete(original)
+    db.flush()
+    for plan in plans:
+        refresh_day_plan_evaluation(db, plan, user, daily_quantity_changed=True)
+
+
+# 一覧では有効な作業者・工程区分に絞り込み、locationId指定時は拠点単位で抽出する。
+def filter_worker_exclude_process_group_daily_caps(statement: Any, request: Request) -> Any:
+    stmt = (
+        statement
+        .join(Worker, Worker.WorkerID == WorkerExcludeProcessGroupDailyCap.WorkerID)
+        .join(ProcessGroup, ProcessGroup.ProcessGroupID == WorkerExcludeProcessGroupDailyCap.ProcessGroupID)
+        .where(
+            Worker.DeleteFlag == false(),
+            ProcessGroup.DeleteFlag == false(),
+            ProcessGroup.LocationID == Worker.LocationID,
+        )
+    )
+    location_param = request.query_params.get("locationId")
+    if location_param is not None:
+        try:
+            location_id = int(location_param)
+        except ValueError:
+            raise HTTPException(422, "検索条件の数値が不正です。") from None
+        stmt = stmt.where(Worker.LocationID == location_id)
+    return stmt

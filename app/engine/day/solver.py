@@ -544,17 +544,19 @@ def _exception_day_slots(
 
 
 # 作業者×稼働日ごとの1日作業台数上限制約を追加する。
+# 作業者×工程区分の作業負荷除外（別枠）を考慮し、超過分のみ1日上限へ合算する。
 # 当日使用するリソースの1日上限が作業者上限より小さい場合は、そのリソース上限へ作業者の1日合計上限を引き下げる。
 def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
     m, p = ctx.model, ctx.problem
     locked_qty = fixed.worker_qty
-    free_terms: dict[tuple[int, int], list[tuple[Any, int]]] = defaultdict(list)
+    # (worker_id, day_idx) -> [(変数, 数量, 工程区分ID), ...]
+    free_terms: dict[tuple[int, int], list[tuple[Any, int, int | None]]] = defaultdict(list)
     # (worker_id, day_idx, resource_id) ごとに「その作業者がその日にそのリソースを使う条件」を収集する。
     free_worker_res_slots: dict[tuple[int, int, int], list[tuple[Any, Any]]] = defaultdict(list)
 
     # 日別設定日は先頭・後続をまとめ、通常日の集計からは除く。
     for wid, d, tv, used in _exception_day_slots(ctx, fixed, for_resource=False):
-        free_terms[(wid, d)].append((used, p.orders[tv.task.order_id].quantity_scaled))
+        free_terms[(wid, d)].append((used, p.orders[tv.task.order_id].quantity_scaled, tv.task.process_group_id))
         for rid, selected in tv.resource_vars.items():
             free_worker_res_slots[(wid, d, rid)].append((used, selected))
 
@@ -572,7 +574,7 @@ def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
         for (wid, start_d), x in tv.slot_vars.items():
             for d in range(start_d, start_d + task.duration_days):
                 if 0 <= d < p.num_days and d not in p.workers[wid].daily_quantity_exceptions:
-                    free_terms[(wid, d)].append((x, qty))
+                    free_terms[(wid, d)].append((x, qty, task.process_group_id))
                     worker_day_slots[(wid, d)].append(x)
 
         if task.counts_for_resource_cap and tv.resource_vars:
@@ -591,9 +593,59 @@ def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
                 for rid in bounded_rids:
                     free_worker_res_slots[(wid, d, rid)].append((w_day_act, tv.resource_vars[rid]))
 
+    # (worker_id, day_idx) ごとの除外後実効負荷式をキャッシュし、通常上限と設備引き下げ上限で共用する。
+    eff_expr_cache: dict[tuple[int, int], Any] = {}
+
+    def effective_load_expr(wid: int, d: int) -> Any:
+        key = (wid, d)
+        cached = eff_expr_cache.get(key)
+        if cached is not None:
+            return cached
+        worker = p.workers[wid]
+        terms = free_terms[key]
+        active_excl = worker.active_cap_exclusions(d)
+        locked_eff = locked_qty.get(key, 0)
+        if not active_excl:
+            expr = locked_eff + sum(qty * x for x, qty, _ in terms)
+            eff_expr_cache[key] = expr
+            return expr
+        # 除外対象外の通常項と、除外対象の工程区分別項へ分ける。
+        normal_terms: list[tuple[Any, int]] = []
+        excl_terms_by_pg: dict[int, list[tuple[Any, int]]] = defaultdict(list)
+        for x, qty, pg_id in terms:
+            if pg_id is not None and pg_id in active_excl:
+                excl_terms_by_pg[pg_id].append((x, qty))
+            else:
+                normal_terms.append((x, qty))
+        # 非固定タスクが存在する除外区分は、固定分と非固定分を合算してから除外するため一度差し引く。
+        const_part = locked_eff - sum(
+            max(0, fixed.worker_pg_qty.get((wid, d, pg_id), 0) - active_excl[pg_id])
+            for pg_id in excl_terms_by_pg
+        )
+        lin_terms: list[tuple[Any, int]] = list(normal_terms)
+        for pg_id, pg_terms in excl_terms_by_pg.items():
+            excl = active_excl[pg_id]
+            locked_pg = fixed.worker_pg_qty.get((wid, d, pg_id), 0)
+            max_raw = locked_pg + sum(qty for _, qty in pg_terms)
+            if max_raw <= excl:
+                # 全タスクが入っても除外枠を超えない場合は超過分0のため変数不要。
+                continue
+            if locked_pg >= excl:
+                # 固定分だけで除外枠を使い切っている場合は、非固定分がそのまま超過分となる。
+                const_part += locked_pg - excl
+                lin_terms.extend(pg_terms)
+                continue
+            # 非負の超過変数 excess >= max(0, locked_pg + free_pg - excl) で線形化する。
+            excess = m.NewIntVar(0, max_raw - excl, f"dwex_{wid}_{d}_{pg_id}")
+            m.Add(excess >= locked_pg + sum(qty * x for x, qty in pg_terms) - excl)
+            lin_terms.append((excess, 1))
+        expr = const_part + sum(qty * x for x, qty in lin_terms)
+        eff_expr_cache[key] = expr
+        return expr
+
     # 作業者本来の1日上限（およびロック済み使用リソースによる引き下げ上限）を適用する。
     base_caps: dict[tuple[int, int], int | None] = {}
-    for (wid, d), terms in free_terms.items():
+    for (wid, d) in free_terms:
         worker = p.workers.get(wid)
         if worker is None:
             continue
@@ -602,9 +654,9 @@ def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
         base_caps[(wid, d)] = base_cap
         if base_cap is None:
             continue
-        # ロック済みタスクだけで既に上限を超えている日は、追加の非ロック割付のみを禁止する。
-        remaining = max(0, base_cap - locked_qty.get((wid, d), 0))
-        m.Add(sum(qty * x for x, qty in terms) <= remaining)
+        # ロック済みタスクだけで既に上限を超えている日は、実効負荷を増やす追加割付のみを禁止する。
+        locked_eff = locked_qty.get((wid, d), 0)
+        m.Add(effective_load_expr(wid, d) <= max(base_cap, locked_eff))
 
     # 非ロックタスクで作業者上限より小さいリソースを使う日は、その日の作業者合計上限をリソース上限へ引き下げる。
     for (wid, d, rid), triggers in free_worker_res_slots.items():
@@ -612,23 +664,22 @@ def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
         res_cap = res.daily_limit(d) if res is not None else None
         if res_cap is None:
             continue
-        terms = free_terms.get((wid, d))
-        if not terms:
+        if not free_terms.get((wid, d)):
             continue
         base_cap = base_caps.get((wid, d))
         # ベース上限の方が既に厳しい（同じまたは小さい）場合は追加制約不要。
         if base_cap is not None and res_cap >= base_cap:
             continue
-        locked = locked_qty.get((wid, d), 0)
-        if locked >= res_cap:
-            # 既にロック済み台数がリソース上限以上の日は、このリソースを使う非ロック割付自体を禁止する。
+        locked_eff = locked_qty.get((wid, d), 0)
+        if locked_eff >= res_cap:
+            # 既にロック済み実効台数がリソース上限以上の日は、このリソースを使う非ロック割付自体を禁止する。
             for w_day_act, rv in triggers:
                 m.Add(w_day_act + rv <= 1)
             continue
         used_res = m.NewBoolVar(f"dwru_{wid}_{d}_{rid}")
         for w_day_act, rv in triggers:
             m.Add(used_res == 1).OnlyEnforceIf([w_day_act, rv])
-        m.Add(sum(qty * x for x, qty in terms) <= res_cap - locked).OnlyEnforceIf(used_res)
+        m.Add(effective_load_expr(wid, d) <= res_cap).OnlyEnforceIf(used_res)
 
 
 # 非ロックタスクが各稼働日 d に占有しているかを表すブール変数（稼働日 -> BoolVar）をキャッシュ付きで返す。

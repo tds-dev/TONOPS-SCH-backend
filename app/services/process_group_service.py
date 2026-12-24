@@ -5,7 +5,15 @@ from fastapi import HTTPException
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
-from app.models.masters import ProcessGroup, ProductProcess, ProductProcessGroupResource, Resource, ResourceGroup
+from app.models.masters import (
+    ProcessGroup,
+    ProductProcess,
+    ProductProcessGroupResource,
+    Resource,
+    ResourceGroup,
+    Worker,
+    WorkerExcludeProcessGroupDailyCap,
+)
 from app.services.product_validation import _name, _value
 from app.services.resource_order_service import _delete_ordered, _save_ordered
 
@@ -59,4 +67,16 @@ def delete_process_group(db: Session, original: ProcessGroup, user: str) -> None
     ).limit(1))
     if used_resource is not None or used_rgroup is not None:
         raise HTTPException(409, "リソースまたはリソースグループの対象工程区分として参照されているため削除できません。先にリソース側の設定を変更してください。")
+    # 作業者の作業負荷除外で参照されている工程区分も削除を防ぐ。
+    used_cap = db.scalar(
+        select(WorkerExcludeProcessGroupDailyCap.WorkerExcludeProcessGroupDailyCapID)
+        .join(Worker, Worker.WorkerID == WorkerExcludeProcessGroupDailyCap.WorkerID)
+        .where(
+            WorkerExcludeProcessGroupDailyCap.ProcessGroupID == original.ProcessGroupID,
+            Worker.DeleteFlag == false(),
+        )
+        .limit(1)
+    )
+    if used_cap is not None:
+        raise HTTPException(409, "作業者の作業負荷除外から参照されている工程区分は削除できません。先に作業負荷除外の設定を削除してください。")
     _delete_ordered(db, ProcessGroup, original, user)

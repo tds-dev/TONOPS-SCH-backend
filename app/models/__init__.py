@@ -19,6 +19,7 @@ from app.models.masters import (  # noqa: F401
     WorkerRole,
     WorkerSkillMap,
     WorkerProcessGroupSkillMap,
+    WorkerExcludeProcessGroupDailyCap,
     WorkerCalendar,
     WorkerCalendarException,
     WorkerDailyQuantityException,

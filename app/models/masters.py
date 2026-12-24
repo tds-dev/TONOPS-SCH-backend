@@ -517,6 +517,27 @@ class WorkerProcessGroupSkillMap(Base):
     Remarks = Column(String(500), nullable=True)
 
 
+# 日単位計画で作業者×工程区分ごとに1日上限から除外（別枠扱い）する台数を管理する。
+class WorkerExcludeProcessGroupDailyCap(AuditMixin, Base):
+    """作業者×工程区分の作業負荷除外設定。"""
+
+    __tablename__ = "M_WorkerExcludeProcessGroupDailyCap"
+    __table_args__ = (
+        UniqueConstraint("WorkerID", "ProcessGroupID"),
+        CheckConstraint("ExcludeQuantity > 0", name="ExcludeQuantity"),
+    )
+    # 除外設定の識別番号と、対象作業者・工程区分への参照。
+    WorkerExcludeProcessGroupDailyCapID = Column(Integer, primary_key=True, autoincrement=True)
+    WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
+    ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=False)
+    # 1日あたり作業者上限から除外する台数（超過分のみ上限へ合算）。
+    ExcludeQuantity = Column(Numeric(18, 3), nullable=False)
+    # 0（False）は通常日のみ除外適用、1（True）は日別上限例外日にも除外適用。
+    ApplyOnExceptionDays = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    # 設定理由などの補足。
+    Remarks = Column(String(500), nullable=True)
+
+
 class WorkerCalendar(AuditMixin, SoftDeleteMixin, Base):
     """作業者の週次勤務。1行で1曜日・同日内の1時間帯を表す。"""
 

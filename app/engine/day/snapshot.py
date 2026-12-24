@@ -17,11 +17,13 @@ from app.engine.day.problem import (
     DayResource,
     DayTask,
     DayWorker,
+    DayWorkerProcessGroupCapExclusion,
     scale_qty,
 )
 from app.models.masters import (
     CalculationSetting,
     Location,
+    ProcessGroup,
     Product,
     ProductProcess,
     ProductProcessResource,
@@ -33,6 +35,7 @@ from app.models.masters import (
     WorkerCalendar,
     WorkerCalendarException,
     WorkerDailyQuantityException,
+    WorkerExcludeProcessGroupDailyCap,
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
@@ -318,6 +321,37 @@ def build_day_problem(
         db, ResourceDailyQuantityException, ResourceDailyQuantityException.ResourceID,
         ResourceDailyQuantityException.DailyCapacityQuantity, resources, working_days, calculation_inputs,
     )
+    # 作業者×工程区分ごとの作業負荷除外（別枠）設定を読み込む。
+    if worker_ids:
+        for batch in chunks(worker_ids):
+            cap_rows = db.scalars(
+                select(WorkerExcludeProcessGroupDailyCap)
+                .join(
+                    ProcessGroup,
+                    ProcessGroup.ProcessGroupID == WorkerExcludeProcessGroupDailyCap.ProcessGroupID,
+                )
+                .where(
+                    WorkerExcludeProcessGroupDailyCap.WorkerID.in_(batch),
+                    ProcessGroup.LocationID == location.LocationID,
+                    ProcessGroup.DeleteFlag == false(),
+                )
+                .order_by(
+                    WorkerExcludeProcessGroupDailyCap.WorkerID,
+                    WorkerExcludeProcessGroupDailyCap.ProcessGroupID,
+                )
+            ).all()
+            if calculation_inputs is not None:
+                calculation_inputs.record_rows(cap_rows)
+            for cap in cap_rows:
+                excl_qty = scale_qty(cap.ExcludeQuantity)
+                if excl_qty > 0 and cap.WorkerID in workers:
+                    workers[cap.WorkerID].process_group_cap_exclusions[cap.ProcessGroupID] = (
+                        DayWorkerProcessGroupCapExclusion(
+                            process_group_id=cap.ProcessGroupID,
+                            exclude_qty=excl_qty,
+                            apply_on_exception_days=bool(cap.ApplyOnExceptionDays),
+                        )
+                    )
 
     # ---- オーダーと製品・工程・タスクの読み込み
     order_filter = (

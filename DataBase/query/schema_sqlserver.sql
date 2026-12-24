@@ -1,3 +1,4 @@
+-- 2026-12-24: 日単位計算向けに作業者×工程区分の作業負荷除外マスタ（M_WorkerExcludeProcessGroupDailyCap）を追加。
 -- 2026-12-21: M_ProductProcessesにExcludeFromDailyCap（既定0）を追加。M_Resources.CapacityをMaxConcurrency、M_Workers・M_WorkerDailyQuantityExceptionsのMaxDailyQuantityをDailyCapacityQuantityへ改名。
 -- 2026-12-17: 拠点別の役割マスタと、作業者・製品工程・タスクの任意の役割を追加。
 -- 2026-12-14: M_CalendarExceptions・M_WorkerCalendarExceptionsに例外稼働日・休日を区別するIsWorking（0=休日、1=稼働日）を追加。
@@ -537,6 +538,28 @@ CREATE TABLE [M_WorkerProcessGroupSkillMap] (
 	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID]), 
 	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_ProductID_M_Product] FOREIGN KEY([ProductID]) REFERENCES [M_Product] ([ProductID]) ON DELETE CASCADE, 
 	CONSTRAINT [FK_M_WorkerProcessGroupSkillMap_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])
+);
+GO
+
+-- 日単位計画で作業者×工程区分ごとに1日上限から除外（別枠扱い）する台数を保持する。
+CREATE TABLE [M_WorkerExcludeProcessGroupDailyCap] (
+	[WorkerExcludeProcessGroupDailyCapID] INTEGER NOT NULL IDENTITY, 
+	[WorkerID] INTEGER NOT NULL, 
+	[ProcessGroupID] INTEGER NOT NULL, 
+	-- 1日あたり作業者上限から除外する台数（超過分のみ上限へ合算）。
+	[ExcludeQuantity] NUMERIC(18, 3) NOT NULL, 
+	-- 0は通常日のみ除外適用、1は日別上限例外日にも除外適用。
+	[ApplyOnExceptionDays] BIT NOT NULL DEFAULT 0, 
+	[Remarks] NVARCHAR(500) NULL, 
+	[CreatedAt] DATETIME2(7) NOT NULL, 
+	[CreatedBy] NVARCHAR(254) NULL, 
+	[UpdatedAt] DATETIME2(7) NULL, 
+	[UpdatedBy] NVARCHAR(254) NULL, 
+	CONSTRAINT [PK_M_WorkerExcludeProcessGroupDailyCap] PRIMARY KEY ([WorkerExcludeProcessGroupDailyCapID]), 
+	CONSTRAINT [UQ_M_WorkerExcludeProcessGroupDailyCap_WorkerID_ProcessGroupID] UNIQUE ([WorkerID], [ProcessGroupID]), 
+	CONSTRAINT [CK_M_WorkerExcludeProcessGroupDailyCap_ExcludeQuantity] CHECK ([ExcludeQuantity] > 0), 
+	CONSTRAINT [FK_M_WorkerExcludeProcessGroupDailyCap_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID]), 
+	CONSTRAINT [FK_M_WorkerExcludeProcessGroupDailyCap_ProcessGroupID_M_ProcessGroups] FOREIGN KEY([ProcessGroupID]) REFERENCES [M_ProcessGroups] ([ProcessGroupID])
 );
 GO
 
