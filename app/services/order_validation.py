@@ -34,7 +34,7 @@ def validate_order_write(db: Session, original: Order | None, values: dict[str, 
 
     # 文字項目は前後の空白を除き、DBの最大文字数を超える入力を防ぐ。
     for key, label, maximum, required in (
-        ("WBSNumber", "WBS番号", 30, True), ("OrderName", "名称", 200, True),
+        ("WBSNumber", "WBS番号", 30, False), ("OrderName", "名称", 200, True),
         ("CustomerName", "納品先", 100, False), ("Remarks", "備考", 500, False),
     ):
         # 今回保存する文字列。

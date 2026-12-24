@@ -13,7 +13,7 @@ from app.models.transactions import Order, Task
 class TaskDisplay(TypedDict):
     """タスクのWBS番号・工程名と、オーダーに設定された製品名。"""
 
-    wbsNumber: str
+    wbsNumber: str | None
     taskName: str
     productName: str | None
 

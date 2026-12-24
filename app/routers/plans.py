@@ -84,7 +84,7 @@ class AssignmentView(ApiModel):
     assignment_id: int
     task_id: int
     order_id: int
-    wbs_number: str
+    wbs_number: str | None = None
     task_name: str
     resource_id: int | None = None
     # 設備コードの代わりに表示する設備名。日単位計画ではNone。

@@ -118,7 +118,7 @@ class DayOrder:
     """日単位計算の対象オーダー。出荷日と台数・日上限除外フラグを保持する。"""
 
     id: int
-    no: str
+    no: str | None
     name: str
     quantity_scaled: int
     exclude_from_daily_cap: bool = False
@@ -132,6 +132,10 @@ class DayOrder:
     product_id: int | None = None
     # T_OrderWorkersで事前指定された担当作業者ID群。
     preferred_worker_ids: set[int] = field(default_factory=set)
+
+    def display_label(self) -> str:
+        """WBS番号が未設定（NULL）のオーダーでも画面や違反文言で識別できる表示名を返す。"""
+        return self.no or self.name or f"オーダー {self.id}"
 
 
 @dataclass
@@ -165,8 +169,9 @@ class DayTask:
     counts_for_daily_cap: bool = True
     # 通常日の設備上限は設備が必要な除外対象外の先頭工程で計上する。
     counts_for_resource_cap: bool = True
-    # 「出荷日何日前を作業日目安とするか」と、出荷日から逆算した標準作業日（拡張稼働日インデックス）。
-    standard_offset_days: int | None = None
+    # 出荷前後のどちらか一方で標準作業日を指定する。両方未指定なら従来の出荷期限を適用する。
+    standard_offset_days_before: int | None = None
+    standard_offset_days_after: int | None = None
     standard_day_idx: int | None = None
     duration_days: int = 1
     # 実行可能な作業者ID一覧（スキルマップ＋オーダー指定作業者で絞り込み済み）。
@@ -187,6 +192,11 @@ class DayTask:
     deadline_day_idx: int | None = None
     lock: DayLock | None = None
     hint: DayLock | None = None
+
+    @property
+    def is_post_shipment(self) -> bool:
+        """出荷後の目安を指定した工程だけを出荷期限の対象から外す。"""
+        return self.standard_offset_days_after is not None
 
     @property
     def group_key(self) -> GroupKey:
