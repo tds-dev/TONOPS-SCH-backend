@@ -26,7 +26,7 @@ from app.engine.common.solver_utils import SolveResult, priority_factor, solve_m
 from app.engine.day.evaluate import DailyLoads, collect_daily_loads
 from app.engine.day.problem import DayProblem, DayTask, GroupKey, minimum_daily_limit
 
-# 日次バケット方式の既定評価重み（前倒し優先・後ろ倒しは出荷日−1稼働日まで許容）。
+# 日次バケット方式の既定評価重み（前倒し優先・出荷前工程の期限は出荷日−1稼働日）。
 DAY_DEFAULT_WEIGHTS = {
     # 未割り付け
     "unscheduled": 10_000_000,
@@ -97,8 +97,8 @@ def _slot_allowed(problem: DayProblem, task: DayTask, worker_id: int, start_day:
     end_day = start_day + task.duration_days - 1
     if start_day < task.release_day_idx or start_day < 0 or end_day >= problem.num_days:
         return False
-    # 納期制約がHARDの場合は、オーダーの出荷基準日−1稼働日を超える配置を禁止する。
-    if problem.lateness_hard:
+    # 出荷後工程は着手可能日で制限し、出荷前工程にだけ出荷期限を適用する。
+    if problem.lateness_hard and not task.is_post_shipment:
         order = problem.orders.get(task.order_id)
         if order is not None and order.shipping_day_idx is not None and end_day > order.shipping_day_idx - 1:
             return False
@@ -971,9 +971,11 @@ def _add_objective(ctx: _DayBuildContext) -> None:
         "worker_priority": worker_priority_w, "stability": stab_w,
     }
 
-    by_order: dict[int, list[_DayTaskVars]] = defaultdict(list)
+    # 出荷後工程も未割付・標準日ずれの評価対象だが、出荷遅延の集計からは除く。
+    pre_shipment_by_order: dict[int, list[_DayTaskVars]] = defaultdict(list)
     for tv in ctx.task_vars.values():
-        by_order[tv.task.order_id].append(tv)
+        if not tv.task.is_post_shipment:
+            pre_shipment_by_order[tv.task.order_id].append(tv)
         order = p.orders.get(tv.task.order_id)
         # 納期制約がHARDのときは、オーダー優先度倍率を未割付ペナルティへ適用して高優先度オーダーを守る。
         if p.lateness_hard and order is not None:
@@ -983,7 +985,7 @@ def _add_objective(ctx: _DayBuildContext) -> None:
 
     # オーダー単位の出荷日超過（SOFT設定時のみ減点評価。HARD設定時は配置候補で禁止済み）
     if not p.lateness_hard:
-        for order_id, tvs in by_order.items():
+        for order_id, tvs in pre_shipment_by_order.items():
             order = p.orders.get(order_id)
             if order is None or order.shipping_day_idx is None:
                 continue

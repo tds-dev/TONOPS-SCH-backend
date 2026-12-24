@@ -301,7 +301,9 @@ class ProductProcess(AuditMixin, Base):
     __tablename__ = "M_ProductProcesses"
     __table_args__ = (
         UniqueConstraint("ProductID", "SequenceNumber"),
-        CheckConstraint("StandardOffsetDays IS NULL OR StandardOffsetDays >= 0", name="StandardOffsetDays"),
+        CheckConstraint("StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysBefore >= 0", name="StandardOffsetDaysBefore"),
+        CheckConstraint("StandardOffsetDaysAfter IS NULL OR StandardOffsetDaysAfter >= 1", name="StandardOffsetDaysAfter"),
+        CheckConstraint("StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysAfter IS NULL", name="StandardOffsetExclusive"),
         CheckConstraint("DurationDays >= 1", name="DurationDays"),
         CheckConstraint("MinLagDays >= 0", name="MinLagDays"),
         CheckConstraint("MaxLagDays IS NULL OR MaxLagDays >= MinLagDays", name="LagDaysRange"),
@@ -330,8 +332,9 @@ class ProductProcess(AuditMixin, Base):
     # この工程が終わってから次工程を開始するまでの待ち時間。最大の未指定は上限なし。
     MinLagAfterMin = Column(Integer, nullable=False, default=0)
     MaxLagAfterMin = Column(Integer, nullable=True)
-    # 日単位計算の「出荷日何日前を作業日目安とするか」、所要稼働日数、次工程までの稼働日間隔。
-    StandardOffsetDays = Column(Integer, nullable=True)
+    # 作業開始日の目安は出荷前・出荷後の片方だけ指定する。両方NULLなら目安のない出荷前工程。
+    StandardOffsetDaysBefore = Column(Integer, nullable=True)
+    StandardOffsetDaysAfter = Column(Integer, nullable=True)
     DurationDays = Column(Integer, nullable=False, default=1, server_default=text("1"))
     MinLagDays = Column(Integer, nullable=False, default=0, server_default=text("0"))
     MaxLagDays = Column(Integer, nullable=True)

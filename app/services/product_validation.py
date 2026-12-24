@@ -105,10 +105,15 @@ def validate_product_process_write(db: Session, original: ProductProcess | None,
         _integer(maximum, "最大待ち時間")
         if maximum < minimum:
             raise HTTPException(422, "最大待ち時間は最小待ち時間以上にしてください。")
-    # 日単位計算の「作業日目安(出荷何日前)」・所要稼働日数・稼働日間隔を検証する。
-    standard_offset = _value(original, values, "StandardOffsetDays")
-    if standard_offset is not None:
-        _integer(standard_offset, "作業日目安(出荷何日前)")
+    # 部分更新では送信されなかった側の保存値も含め、出荷前後の重複指定を防ぐ。
+    before = _value(original, values, "StandardOffsetDaysBefore")
+    after = _value(original, values, "StandardOffsetDaysAfter")
+    if before is not None and after is not None:
+        raise HTTPException(422, "作業日目安は出荷前・出荷後のどちらか一方だけ入力してください。")
+    if before is not None:
+        _integer(before, "作業日目安（出荷何日前）")
+    if after is not None:
+        _integer(after, "作業日目安（出荷何日後）", 1)
     duration_days = _value(original, values, "DurationDays", 1)
     _integer(duration_days, "所要稼働日数", 1)
     min_lag_days = _value(original, values, "MinLagDays", 0)

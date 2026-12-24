@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.core.timeutil import to_jst_naive, as_jst, weekday_number
 from app.engine.common.constants import DAY_NAMES
 from app.engine.common.kpi_keys import normalize_kpis
-from app.engine.day.evaluate import collect_daily_loads
+from app.engine.day.evaluate import collect_daily_loads, shipment_delays
 from app.engine.day.problem import DayTask, QTY_SCALE, minimum_daily_limit
 from app.engine.day.snapshot import build_day_problem
 from app.engine.minute.snapshot import build_problem
@@ -213,7 +213,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "eligibleResourceIds": task.eligible_resource_ids,
             "start": _local(a.StartAt, tz),
             "end": _local(a.EndAt, tz),
-            "text": f"{dorder.no} {task.process_name}",
+            "text": f"{dorder.display_label()} {task.process_name}",
             "taskId": task.id,
             "orderId": dorder.id,
             "wbsNumber": dorder.no,
@@ -225,7 +225,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "isLocked": a.IsLocked,
             "source": a.Source,
             "setupMinutes": 0,
-            "colorValue": str(dorder.product_id) if dorder.product_id is not None else dorder.no,
+            "colorValue": str(dorder.product_id) if dorder.product_id is not None else dorder.display_label(),
             "issue": worst.get(task.id),
         })
 
@@ -270,7 +270,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "requiresResource": task.requires_resource,
             "eligibleResourceIds": task.eligible_resource_ids,
             "deadLine": _local(ship_at, tz) if ship_at else None,
-            "colorValue": str(dorder.product_id) if dorder.product_id is not None else dorder.no,
+            "colorValue": str(dorder.product_id) if dorder.product_id is not None else dorder.display_label(),
         })
 
     # ---- Excel風一覧ビュー（オーダー行 × 工程列）と作業者別・日別の台数サマリ
@@ -308,10 +308,14 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
     for task in problem.tasks.values():
         tasks_by_order[task.order_id].append(task)
 
+    assignments = day_assignments_from_rows(problem, assign_rows)
+    delays = shipment_delays(problem, assignments)
+
     daily_orders = []
+    # WBS番号が未設定（NULL）のオーダーは末尾に並べてNone比較のTypeErrorを防ぐ。
     sorted_orders = sorted(
         problem.orders.values(),
-        key=lambda o: (o.shipping_date or date.max, o.no, o.id),
+        key=lambda o: (o.shipping_date or date.max, o.no is None, o.no or "", o.id),
     )
     for dorder in sorted_orders:
         otasks = sorted(tasks_by_order.get(dorder.id, []), key=lambda t: (t.sequence_number, t.id))
@@ -322,7 +326,6 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         prod = product_map.get(dorder.product_id) if dorder.product_id is not None else None
         cells: dict[str, dict] = {}
         worker_names_ordered: list[str] = []
-        max_end_idx: int | None = None
 
         for task in otasks:
             col_key = column_key(task)
@@ -334,9 +337,6 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             )
             if a is not None:
                 s_idx = problem.dt_to_day_idx(a.StartAt)
-                e_idx = problem.end_dt_to_day_idx(a.EndAt)
-                if e_idx is not None:
-                    max_end_idx = e_idx if max_end_idx is None else max(max_end_idx, e_idx)
                 shift_days = (
                     (s_idx - task.standard_day_idx)
                     if s_idx is not None and task.standard_day_idx is not None
@@ -391,11 +391,6 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                     "eligibleWorkerIds": task.eligible_worker_ids,
                 }
 
-        is_late = (
-            dorder.shipping_day_idx is not None
-            and max_end_idx is not None
-            and max_end_idx > dorder.shipping_day_idx - 1
-        )
         ship_d = dorder.shipping_date
         daily_orders.append({
             "orderId": dorder.id,
@@ -408,13 +403,13 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "shippingDate": ship_d.isoformat() if ship_d else None,
             "shippingLabel": ship_d.strftime("%m/%d") if ship_d else "—",
             "shippingWeekday": DAY_NAMES[weekday_number(ship_d)] if ship_d else "",
-            "late": is_late,
+            "late": dorder.id in delays,
             "workerSummary": " / ".join(worker_names_ordered),
             "cells": cells,
         })
 
     # 保存前の検証と同じ日別計上結果を作業者・設備の両サマリに使う。
-    daily_loads = collect_daily_loads(problem, day_assignments_from_rows(problem, assign_rows))
+    daily_loads = collect_daily_loads(problem, assignments)
 
     working_days_view = [
         {
@@ -610,17 +605,18 @@ def build_board(
     for a, t, j, product in rows:
         if a.ResourceID not in resource_ids:
             continue
+        order_label = j.WBSNumber or j.OrderName or f"オーダー {j.OrderID}"
         events.append({
             "id": a.AssignmentID, "resource": a.ResourceID,
             "start": _local(a.StartAt, tz), "end": _local(a.EndAt, tz),
-            "text": f"{j.WBSNumber} {t.TaskName}",
+            "text": f"{order_label} {t.TaskName}",
             "taskId": t.TaskID, "orderId": j.OrderID, "wbsNumber": j.WBSNumber, "taskName": t.TaskName,
             "productName": product.ProductName if product else None,
             "quantity": coerce(j.Quantity),
             "deadLine": _local(j.DeadLine, tz) if j.DeadLine else None,
             "isLocked": a.IsLocked, "source": a.Source, "setupMinutes": a.SetupMinutes,
-            # 製品ごとの配色を維持し、製品未指定時はオーダー番号を使う。
-            "colorValue": str(j.ProductID) if j.ProductID is not None else j.WBSNumber,
+            # 製品ごとの配色を維持し、製品未指定時はWBS番号またはオーダーIDを使う。
+            "colorValue": str(j.ProductID) if j.ProductID is not None else (j.WBSNumber or str(j.OrderID)),
             "issue": worst.get(t.TaskID),
         })
         if a.SetupMinutes:
@@ -653,12 +649,12 @@ def build_board(
         display = task_display.get(t.id)
         unscheduled.append({
             "taskId": t.id, "orderId": t.order_id, "wbsNumber": order.no, "name": t.name,
-            "taskName": display["taskName"] if display else t.name.removeprefix(f"{order.no} "),
+            "taskName": display["taskName"] if display else t.name.removeprefix(f"{order.display_label()} "),
             "productName": display["productName"] if display else None,
             "manualOnly": t.product_process_id is None,
             "durations": {str(o.resource_id): o.duration for o in t.options},
             "deadLine": _local(problem.to_dt(order.due), tz) if order.due is not None else None,
-            "colorValue": str(order.product_id) if order.product_id is not None else order.no,
+            "colorValue": str(order.product_id) if order.product_id is not None else (order.no or str(order.id)),
         })
 
     # 既存DBの英語キーも日本語へ揃え、画面側の項目と一致させる。

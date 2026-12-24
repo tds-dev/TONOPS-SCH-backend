@@ -57,11 +57,17 @@ class POrder:
     """納期と優先度を持つ、計算対象のオーダー。"""
 
     id: int
-    no: str
+    no: str | None
     due: int | None  # 分。負の値もありうる（既に遅れている）
     priority: int = 50  # 1 = 最優先
     # ボードの製品単位の色分けに使う製品ID。
     product_id: int | None = None
+    # WBS番号が未設定（NULL）のときに表示名として使うオーダー名。
+    name: str | None = None
+
+    def display_label(self) -> str:
+        """WBS番号が未設定のオーダーでも識別できる表示名を返す。"""
+        return self.no or self.name or f"オーダー {self.id}"
 
 
 @dataclass

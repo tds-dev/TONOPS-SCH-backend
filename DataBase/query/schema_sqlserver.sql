@@ -1,4 +1,4 @@
--- 2026-12-24: 日単位計算向けに作業者×工程区分の作業負荷除外マスタ（M_WorkerExcludeProcessGroupDailyCap）を追加。
+-- 2026-12-24: 日単位計算向けに作業者×工程区分の作業負荷除外マスタ（M_WorkerExcludeProcessGroupDailyCap）を追加し、T_Orders.WBSNumberをNULL許可へ変更。
 -- 2026-12-21: M_ProductProcessesにExcludeFromDailyCap（既定0）を追加。M_Resources.CapacityをMaxConcurrency、M_Workers・M_WorkerDailyQuantityExceptionsのMaxDailyQuantityをDailyCapacityQuantityへ改名。
 -- 2026-12-17: 拠点別の役割マスタと、作業者・製品工程・タスクの任意の役割を追加。
 -- 2026-12-14: M_CalendarExceptions・M_WorkerCalendarExceptionsに例外稼働日・休日を区別するIsWorking（0=休日、1=稼働日）を追加。
@@ -11,7 +11,7 @@
 -- 2026-11-16: 拠点のCalendarIDを廃止し、週間勤務・停止予定をLocationIDで直接関連付ける。
 -- 2026-11-13: 旧属性定義・ルールを廃止。曜日制限は製品工程へ保存。
 -- 製品・工程・実行候補の3階層を含む、新規DB用のテーブル・制約・索引作成SQL。
--- 改名したID・名称と外部キーを統一し、出荷日時は任意入力として保持する。
+-- 改名したID・名称と外部キーを統一し、出荷日時は必須入力として保持する。
 -- オーダーは種別・計画の管理元・属性、タスクは作業番号・集約指定・進捗率・属性の列を持たない。
 -- 設備の費用・属性、オーダーとタスクの親ID、節目指定・予定工数の6列は持たない。
 -- 組織と勤務パターンは廃止し、拠点ごとの曜日・時間帯をM_Calendarsへ直接保存する。
@@ -318,8 +318,9 @@ CREATE TABLE [M_ProductProcesses] (
 	[ProcessingMinutes] NUMERIC(12, 4) NULL, 
 	[MinLagAfterMin] INTEGER NOT NULL, 
 	[MaxLagAfterMin] INTEGER NULL, 
-	-- 日単位計算の「出荷日何日前を作業日目安とするか」、所要稼働日数、次工程までの稼働日間隔、終了直後の最大許容連休日数。
-	[StandardOffsetDays] INTEGER NULL, 
+	-- 出荷前または出荷後の作業開始日目安（稼働日数）。両方NULLなら目安のない出荷前工程。
+	[StandardOffsetDaysBefore] INTEGER NULL,
+	[StandardOffsetDaysAfter] INTEGER NULL, 
 	[DurationDays] INTEGER NOT NULL DEFAULT 1, 
 	[MinLagDays] INTEGER NOT NULL DEFAULT 0, 
 	[MaxLagDays] INTEGER NULL, 
@@ -338,7 +339,9 @@ CREATE TABLE [M_ProductProcesses] (
 	[UpdatedBy] NVARCHAR(254) NULL, 
 	CONSTRAINT [PK_M_ProductProcesses] PRIMARY KEY ([ProductProcessID]), 
 	CONSTRAINT [UQ_M_ProductProcesses_ProductID_SequenceNumber] UNIQUE ([ProductID], [SequenceNumber]), 
-	CONSTRAINT [CK_M_ProductProcesses_StandardOffsetDays] CHECK (StandardOffsetDays IS NULL OR StandardOffsetDays >= 0), 
+	CONSTRAINT [CK_M_ProductProcesses_StandardOffsetDaysBefore] CHECK (StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysBefore >= 0),
+	CONSTRAINT [CK_M_ProductProcesses_StandardOffsetDaysAfter] CHECK (StandardOffsetDaysAfter IS NULL OR StandardOffsetDaysAfter >= 1),
+	CONSTRAINT [CK_M_ProductProcesses_StandardOffsetExclusive] CHECK (StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysAfter IS NULL), 
 	CONSTRAINT [CK_M_ProductProcesses_DurationDays] CHECK (DurationDays >= 1), 
 	CONSTRAINT [CK_M_ProductProcesses_MinLagDays] CHECK (MinLagDays >= 0), 
 	CONSTRAINT [CK_M_ProductProcesses_LagDaysRange] CHECK (MaxLagDays IS NULL OR MaxLagDays >= MinLagDays), 
@@ -372,7 +375,7 @@ GO
 CREATE TABLE [T_Orders] (
 	[OrderID] INTEGER NOT NULL IDENTITY, 
 	[LocationID] INTEGER NOT NULL, 
-	[WBSNumber] NVARCHAR(30) NOT NULL, 
+	[WBSNumber] NVARCHAR(30) NULL, 
 	[OrderName] NVARCHAR(200) NULL, 
 	[ProductID] INTEGER NULL, 
 	[Quantity] NUMERIC(18, 3) NULL, 

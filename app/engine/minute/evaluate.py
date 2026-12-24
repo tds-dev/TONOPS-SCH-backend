@@ -111,7 +111,7 @@ def check_schedule(problem: Problem, assignments: list[SAssignment]) -> list[Vio
     for order_id, end, due in order_finishes(problem, by_task):
         if due is not None and end > due:
             order = problem.orders[order_id]
-            out.append(Violation(lateness_severity, "LATE_ORDER", f"{order.no} が{fmt_duration(end - due)}遅れ（納期 {fmt(problem, due)}）", penalty=end - due))
+            out.append(Violation(lateness_severity, "LATE_ORDER", f"{order.display_label()} が{fmt_duration(end - due)}遅れ（納期 {fmt(problem, due)}）", penalty=end - due))
     return out
 
 

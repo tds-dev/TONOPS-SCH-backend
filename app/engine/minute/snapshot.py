@@ -101,7 +101,7 @@ def build_problem(
     orders_rows = db.scalars(select(Order).where(*order_filter)).all()
     orders = {
         j.OrderID: POrder(id=j.OrderID, no=j.WBSNumber, due=to_min(j.DeadLine) if j.DeadLine else None,
-                          priority=j.Priority, product_id=j.ProductID)
+                          priority=j.Priority, product_id=j.ProductID, name=j.OrderName)
         for j in orders_rows
     }
     order_release = {j.OrderID: max(0, to_min(j.ReleaseAt)) if j.ReleaseAt else 0 for j in orders_rows}
@@ -142,7 +142,7 @@ def build_problem(
             targets = [o.resource_id] if o.resource_id else members.get(o.resource_group_id, [])
             options.extend(POption(rid, o.duration_min) for rid in targets if rid in resources)
         task = PTask(
-            id=t.TaskID, order_id=t.OrderID, name=f"{orders[t.OrderID].no} {t.TaskName}",
+            id=t.TaskID, order_id=t.OrderID, name=f"{orders[t.OrderID].display_label()} {t.TaskName}",
             options=options, release=order_release.get(t.OrderID, 0),
             product_process_id=t.ProductProcessID,
             allowed_weekdays=(conditions.weekday_restrictions[t.TaskID].allowed_at(start)

@@ -11,7 +11,7 @@
 | `M_ProcessGroups` | 新規テーブル | 工程区分マスタ（`ProcessGroupID`, `LocationID`, `ProcessGroupName`, `SortOrder`, 監査列, `DeleteFlag`）。拠点内で区分名重複不可。 |
 | `M_CalculationSettings` | 既定値変更 | `TimeUnit` の既定値を `'MINUTE'` から `'DAY'` へ変更。 |
 | `M_Product` | カラム追加 | `ExcludeFromDailyCap`（`BIT NOT NULL DEFAULT 0`）。部品分譲など1日作業台数上限から除外する製品を指定。 |
-| `M_ProductProcesses` | カラム追加 | `ProcessGroupID`（FK `M_ProcessGroups`）、`StandardOffsetDays`（出荷日からの標準前倒し稼働日数）、`DurationDays`（所要稼働日数、既定1）、`MinLagDays`（最小稼働日間隔、既定0）、`MaxLagDays`（最大稼働日間隔）。作業時間合計0分の登録を許可。 |
+| `M_ProductProcesses` | カラム追加 | `ProcessGroupID`（FK `M_ProcessGroups`）、`StandardOffsetDaysBefore` / `StandardOffsetDaysAfter`（出荷前・出荷後の作業日目安）、`DurationDays`（所要稼働日数、既定1）、`MinLagDays`（最小稼働日間隔、既定0）、`MaxLagDays`（最大稼働日間隔）。作業時間合計0分の登録を許可。 |
 | `M_Workers` | カラム追加 | `MaxDailyQuantity`（`NUMERIC(18,3) NULL`）。作業者の1日作業台数上限（NULLは上限なし）。 |
 | `T_Orders` | 制約撤廃 | `UQ_T_Orders_LocationID_WBSNumber` 一意制約および保存時のWBS重複チェックを撤廃。同一WBS番号を小分け単位の複数オーダーとして登録可能。 |
 | `T_PlanAssignments` | 制約変更 | `ResourceID`・`WorkerID` をともにNULL許可とし、`CK_T_PlanAssignments_ResourceOrWorker`（どちらか一方以上必須）を追加。分モードは `ResourceID`、日モードは `WorkerID` を使用。 |
@@ -33,15 +33,19 @@
   - `T_OrderWorkers` に指定作業者がいる場合、スキルマップ（`CanExecute = 1`）と重なる工程区分はその指定作業者へ候補を絞り込む。
 - **工程間の稼働日間隔**：同一オーダーの隣接工程で `MinLagDays` / `MaxLagDays` を守る。
 - **2026-11-27追加・設備候補**：`M_ProductProcessGroupResources`に製品×工程区分で登録する。同じオーダー・工程区分の設備を統一し、未登録の区分は設備不要とする。設定画面・既存DBの移行は[製品×工程区分の設備候補](PROCESS_GROUP_RESOURCES.md)を参照。
-- **標準作業日の逆算と分散方向**：
-  - 出荷日（`T_Orders.ShippingDate`、未指定時は `DeadLine`）から `StandardOffsetDays` 稼働日前を標準作業日とする。
-  - 1日上限超過時は **前倒しを優先**（重み 100/日）し、後ろ倒し（重み 300/日）は **出荷日 − 1稼働日まで許容** する。出荷日当日以降は納期遅れ（超重ペナルティ）として回避する。
+- **出荷前・出荷後の作業開始日目安**
+  - 出荷日（`T_Orders.ShippingDate`）が拠点の休日なら直前の稼働日を基準にする。日数は拠点の稼働日で数える。
+  - 出荷前は `StandardOffsetDaysBefore`（0以上）を引く。出荷後は `StandardOffsetDaysAfter`（1以上）を加える。両方の指定は禁止し、両方空欄なら目安なしの出荷前工程として扱う。
+  - 出荷前工程は出荷基準日の1稼働日前までに完了する。目安が0でも期限は変わらない。HARDでは期限を超える新規配置を禁止し、SOFTではオーダーごとの最大超過日数を減点する。
+  - 出荷後工程は出荷翌稼働日とオーダーの着手可能日のうち遅い方から配置できる。例として、金曜出荷で土日が休日なら、出荷後2は火曜が目安で月曜まで前倒しできる。
+  - 出荷後工程も未割付・目安からのずれ・工程間隔・担当者や設備の制約を適用する。出荷遅延の違反・KPI・一覧の遅延表示からは除外する。
 - **割付の保存形式**：日モードの割付は `ResourceID = 選択設備ID（設備不要ならNULL）`、`WorkerID = 担当作業者ID`、`StartAt = 開始稼働日 00:00:00`、`EndAt = 終了稼働日の翌日 00:00:00`、`SetupMinutes = 0` で保存する。
 
 ---
 
 ## 3. API・画面の対応
 
+- **製品別工程の編集**　`/api/v1/product-processes` の `standardOffsetDaysBefore` と `standardOffsetDaysAfter` を使う。出荷前から出荷後へ切り替える際は、出荷前を空欄（NULL）にして出荷後の値と一緒に保存する。
 - **マスタAPI**：`/api/v1/process-groups` CRUD（参照中の区分は 409 で削除保護）。
 - **計画ボードAPI（`GET /api/v1/plans/{planId}/board`）**：
   - `plan.timeUnit` を返却する。

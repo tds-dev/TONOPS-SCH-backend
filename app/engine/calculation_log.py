@@ -111,10 +111,10 @@ def _constraint_guide(day_mode: bool, lateness_hard: bool = False) -> list[_Mode
     if day_mode:
         day_due_rule = (
             _ModelRule("出荷日の遵守", "HARD", "solver_input.orders.*.shipping_day_idx / solver_input.lateness_hard",
-                       "未固定タスクは出荷基準日の1稼働日前までに完了する配置のみ許可する。")
+                       "未固定の出荷前工程は出荷基準日の1稼働日前までに完了する配置のみ許可する。")
             if lateness_hard else
             _ModelRule("出荷日の遅れ", "SOFT", "solver_input.orders.*.shipping_day_idx / solver_input.orders.*.priority",
-                       "出荷日の1稼働日前を超えた分を、オーダー優先度に応じて評価する。")
+                       "出荷前工程の完了が出荷日の1稼働日前を超えた分を、オーダー優先度に応じて評価する。")
         )
         return [
             _ModelRule("固定割付", "HARD", "solver_input.tasks.*.lock",
@@ -122,7 +122,7 @@ def _constraint_guide(day_mode: bool, lateness_hard: bool = False) -> list[_Mode
             _ModelRule("計画期間と所要日数", "HARD", "solver_input.working_days / solver_input.tasks.*.duration_days",
                        "新規割付は所要日数分の連続した稼働日番号を使い、計画期間に収める。"),
             _ModelRule("着手可能日", "HARD", "solver_input.tasks.*.release_day_idx",
-                       "未固定の作業は、着手可能日を反映した最早稼働日から割り付ける。"),
+                       "未固定の作業は着手可能日以降に割り付ける。出荷後工程は早くても出荷翌稼働日とする。"),
             _ModelRule("作業者候補", "HARD", "solver_input.tasks.*.eligible_worker_ids",
                        "スキルを満たす候補から1人選ぶ。オーダーの指定作業者と候補に重なりがあれば、その作業者に絞る。"),
             _ModelRule("出勤可能日", "HARD", "solver_input.workers.*.available_days",
@@ -162,7 +162,7 @@ def _constraint_guide(day_mode: bool, lateness_hard: bool = False) -> list[_Mode
                        "solver_input.grouping_range_days / solver_result.objective_weights.grouping",
                        "範囲稼働日数が1以上かつ重みが正のとき、各工程区分の標準作業日を基準に指定稼働日先以内のオーダーをまとめ、同じ製品または同じリソースを利用する工程区分の立ち上げ回数を減らす（両方満たす場合を最優先）。"),
             _ModelRule("標準作業日からの前倒し・後ろ倒し", "SOFT", "solver_input.tasks.*.standard_day_idx",
-                       "前倒しと後ろ倒しを別の重みで評価する。標準作業日が計画期間より前なら最初の稼働日を基準にする。"),
+                       "出荷前は指定稼働日数を引き、出荷後は加えて目安を求める。前倒しと後ろ倒しを別の重みで評価する。標準作業日が計画期間より前なら最初の稼働日を基準にする。"),
             _ModelRule("優先作業者の選択", "SOFT", "solver_input.tasks.*.priority_worker_ids",
                        "工程区分の先頭工程で選択可能な優先作業者がいる場合、他の作業者の選択に評価値を加算する。"),
             _ModelRule("前回割付からの変更", "SOFT", "solver_input.tasks.*.hint / solver_result.objective_weights.stability",

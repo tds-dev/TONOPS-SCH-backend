@@ -65,8 +65,8 @@ class Order(AuditMixin, SoftDeleteMixin, Base):
     OrderID = Column(Integer, primary_key=True, autoincrement=True)
     # 拠点の識別番号。既存データのID値と所属関係は維持する。
     LocationID = Column(Integer, ForeignKey("M_Locations.LocationID"), nullable=False)
-    # 案件・小分けロットを表すWBS番号。同一拠点内での重複を許可する。
-    WBSNumber = Column(String(30), nullable=False)
+    # 案件・小分けロットを表すWBS番号。未確定の案件ではNULLを許可し、同一拠点内での重複も許可する。
+    WBSNumber = Column(String(30), nullable=True)
     OrderName = Column(String(200), nullable=False)
     # オーダーの対象製品。ProductIDで製品マスタを参照する。
     ProductID = Column(Integer, ForeignKey("M_Product.ProductID"), nullable=True)

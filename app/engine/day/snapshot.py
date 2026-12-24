@@ -59,7 +59,7 @@ from app.services.worktime import (
     expand_working_time,
 )
 
-# 出荷日逆算・期間外ロックの変換に使う計画前後の稼働日展開バッファ（暦日）。
+# 出荷前後の作業日計算・期間外ロックの変換に使う計画前後の稼働日展開バッファ（暦日）。
 CALENDAR_BUFFER_DAYS = 90
 
 
@@ -444,7 +444,7 @@ def build_day_problem(
         ]
         if missing:
             missing_errors.append(
-                f"{dorder.no}: 未生成の工程があります（{'、'.join(missing)}）。製品マスタの工程とオーダーのタスクを確認してください。"
+                f"{dorder.display_label()}: 未生成の工程があります（{'、'.join(missing)}）。製品マスタの工程とオーダーのタスクを確認してください。"
             )
     if missing_errors:
         raise HTTPException(422, " ".join(missing_errors))
@@ -580,8 +580,8 @@ def build_day_problem(
         # 検査成績書納期の1稼働日前までに校正工程を完了させる。
         report_target_idx = dorder.inspection_report_due_idx - 1
         normal_cal_idx = (
-            dorder.shipping_day_idx - main_target.StandardOffsetDays
-            if dorder.shipping_day_idx is not None and main_target.StandardOffsetDays is not None
+            dorder.shipping_day_idx - main_target.StandardOffsetDaysBefore
+            if dorder.shipping_day_idx is not None and main_target.StandardOffsetDaysBefore is not None
             else None
         )
         shift_days = max(0, normal_cal_idx - report_target_idx) if normal_cal_idx is not None else 0
@@ -605,13 +605,19 @@ def build_day_problem(
 
         seq = pp.SequenceNumber if pp else t.Sequence
         pg_id = pp.ProcessGroupID if pp else None
-        std_offset = pp.StandardOffsetDays if pp else None
+        before = pp.StandardOffsetDaysBefore if pp else None
+        after = pp.StandardOffsetDaysAfter if pp else None
         dur_days = max(1, int(pp.DurationDays or 1)) if pp else 1
-        std_day_idx = (
-            dorder.shipping_day_idx - std_offset
-            if dorder.shipping_day_idx is not None and std_offset is not None
-            else None
-        )
+        release_idx = order_release_idx.get(t.OrderID, 0)
+        std_day_idx = None
+        if dorder.shipping_day_idx is not None:
+            if after is not None:
+                # 目安より前倒しできるが、出荷翌稼働日とオーダー着手可能日の両方を守る。
+                std_day_idx = dorder.shipping_day_idx + after
+                release_idx = max(release_idx, dorder.shipping_day_idx + 1)
+            elif before is not None:
+                std_day_idx = dorder.shipping_day_idx - before
+
         # 検査成績書納期がある場合、対象工程（校正）以前は前倒しシフトし、それ以降の工程は出荷日基準を維持する。
         deadline_idx = None
         report_info = order_report_plan.get(t.OrderID)
@@ -620,7 +626,8 @@ def build_day_problem(
             # 対象工程の完了期限は検査成績書納期の1稼働日前とする。
             if pp.IsInspectionReportTargetFlag:
                 deadline_idx = report_target_idx
-            if seq <= target_seq:
+            # 出荷後の作業日目安は検査成績書の前倒しに連動させない。
+            if after is None and seq <= target_seq:
                 if std_day_idx is not None and shift_days > 0:
                     std_day_idx = std_day_idx - shift_days
                 elif pp.IsInspectionReportTargetFlag and std_day_idx is None:
@@ -671,7 +678,7 @@ def build_day_problem(
         dtask = DayTask(
             id=t.TaskID,
             order_id=t.OrderID,
-            name=f"{dorder.no} {t.TaskName}",
+            name=f"{dorder.display_label()} {t.TaskName}",
             process_name=t.TaskName,
             product_process_id=t.ProductProcessID,
             sequence_number=seq,
@@ -680,14 +687,15 @@ def build_day_problem(
             exclude_from_daily_cap=proc_exclude_cap,
             counts_for_daily_cap=counts_cap,
             counts_for_resource_cap=counts_res_cap,
-            standard_offset_days=std_offset,
+            standard_offset_days_before=before,
+            standard_offset_days_after=after,
             standard_day_idx=std_day_idx,
             duration_days=dur_days,
             eligible_worker_ids=candidates,
             priority_worker_ids=prio_ids,
             requires_resource=requires_res,
             eligible_resource_ids=list(process_resources.get(pp.ProductProcessID, [])) if pp is not None else [],
-            release_day_idx=order_release_idx.get(t.OrderID, 0),
+            release_day_idx=release_idx,
             allowed_weekdays=allowed_weekdays,
             max_holidays_after=int(pp.MaxHolidaysAfter) if pp is not None and pp.MaxHolidaysAfter is not None else None,
             deadline_day_idx=deadline_idx,

@@ -152,7 +152,8 @@ def build_task_conditions(
         missing = [process.ProcessName for process in by_product.get(order.ProductID, [])
                    if process.ProductProcessID not in generated.get(order_id, set())]
         if missing:
-            result.errors.append(f"{order.WBSNumber}: 未生成の工程があります（{'、'.join(missing)}）。製品マスタの工程とオーダーのタスクを確認してください。")
+            order_label = order.WBSNumber or order.OrderName or f"オーダー {order.OrderID}"
+            result.errors.append(f"{order_label}: 未生成の工程があります（{'、'.join(missing)}）。製品マスタの工程とオーダーのタスクを確認してください。")
 
     # 別オーダーや別製品の工程を結ばないよう、オーダーと工程IDの組でタスクを管理する。
     by_order: dict[int, dict[int, Task]] = {}

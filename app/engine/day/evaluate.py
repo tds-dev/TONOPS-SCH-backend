@@ -88,7 +88,23 @@ def collect_daily_loads(problem: DayProblem, assignments: list[SAssignment]) -> 
     return loads
 
 
-# 日次割付と計算条件を照合し、必須違反（HARD）と納期遅れ（SOFT）を返す。
+def shipment_delays(problem: DayProblem, assignments: list[SAssignment]) -> dict[int, int]:
+    """違反・KPI・計画ボード共通で、出荷前工程が遅れたオーダーと最大超過稼働日数を返す。"""
+    delays: dict[int, int] = {}
+    for assignment in assignments:
+        task = problem.tasks.get(assignment.task_id)
+        if task is None or task.is_post_shipment:
+            continue
+        order = problem.orders.get(task.order_id)
+        if order is None or order.shipping_day_idx is None:
+            continue
+        late_days = assignment.end - (order.shipping_day_idx - 1)
+        if late_days > 0:
+            delays[order.id] = max(delays.get(order.id, 0), late_days)
+    return delays
+
+
+# 日次割付と計算条件を照合し、必須違反（HARD）と納期遅れ（HARDまたはSOFT）を返す。
 def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> list[Violation]:
     out: list[Violation] = []
     by_task = {a.task_id: a for a in assignments}
@@ -215,7 +231,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
         distinct = {wid for _, wid in entries}
         if len(distinct) > 1:
             order = problem.orders.get(order_id)
-            label = order.no if order else f"オーダー {order_id}"
+            label = order.display_label() if order else f"オーダー {order_id}"
             names = "・".join(
                 problem.workers[wid].name if wid in problem.workers else str(wid)
                 for wid in sorted(distinct)
@@ -238,7 +254,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
         if len({a.resource_id for a in entries}) <= 1:
             continue
         order = problem.orders.get(order_id)
-        label = order.no if order else f"オーダー {order_id}"
+        label = order.display_label() if order else f"オーダー {order_id}"
         for a in entries[1:]:
             out.append(Violation(
                 "HARD", "SAME_RESOURCE_GROUP",
@@ -303,26 +319,16 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 task_id=loads.resource_tasks[(rid, d)][-1],
             ))
 
-    # オーダー単位の出荷日超過（計算設定に応じて HARD または SOFT：最終工程終了日 > 出荷日 − 1稼働日）
+    # 出荷前工程の遅延をオーダーごとに1件だけ記録する。
     lateness_severity = "HARD" if problem.lateness_hard else "SOFT"
-    order_finish: dict[int, int] = {}
-    for a in assignments:
-        task = tasks.get(a.task_id)
-        if task is not None:
-            order_finish[task.order_id] = max(order_finish.get(task.order_id, a.end), a.end)
-    for order_id, end_day in order_finish.items():
-        order = problem.orders.get(order_id)
-        if order is None or order.shipping_day_idx is None:
-            continue
-        limit_day = order.shipping_day_idx - 1
-        if end_day > limit_day:
-            late_days = end_day - limit_day
-            ship_str = order.shipping_date.strftime("%m/%d") if order.shipping_date else problem.fmt_day(order.shipping_day_idx)
-            out.append(Violation(
-                lateness_severity, "LATE_ORDER",
-                f"{order.no} が完了期限を{late_days}稼働日超過（出荷日 {ship_str}）",
-                penalty=float(late_days),
-            ))
+    for order_id, late_days in shipment_delays(problem, assignments).items():
+        order = problem.orders[order_id]
+        ship_str = order.shipping_date.strftime("%m/%d") if order.shipping_date else problem.fmt_day(order.shipping_day_idx)
+        out.append(Violation(
+            lateness_severity, "LATE_ORDER",
+            f"{order.display_label()} が完了期限を{late_days}稼働日超過（出荷日 {ship_str}）",
+            penalty=float(late_days),
+        ))
 
     # 検査成績書の対象工程の期限超過（SOFT）
     for task in tasks.values():
@@ -343,17 +349,7 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
 def compute_day_kpis(problem: DayProblem, assignments: list[SAssignment]) -> dict[str, float]:
     by_task = {a.task_id: a for a in assignments}
 
-    # オーダー別の最終完了稼働日と出荷日超過日数
-    order_finish: dict[int, int] = {}
-    for a in assignments:
-        task = problem.tasks.get(a.task_id)
-        if task is not None:
-            order_finish[task.order_id] = max(order_finish.get(task.order_id, a.end), a.end)
-    lateness_days: list[int] = []
-    for order_id, end_day in order_finish.items():
-        order = problem.orders.get(order_id)
-        if order is not None and order.shipping_day_idx is not None:
-            lateness_days.append(max(0, end_day - (order.shipping_day_idx - 1)))
+    lateness_days = shipment_delays(problem, assignments).values()
 
     # 標準作業日からのずれ稼働日数の合計
     shift_days = 0
@@ -377,7 +373,7 @@ def compute_day_kpis(problem: DayProblem, assignments: list[SAssignment]) -> dic
     return {
         "割付済みタスク": float(len(by_task)),
         "未割付タスク": float(sum(1 for tid in problem.tasks if tid not in by_task)),
-        "納期遅れ": float(sum(1 for x in lateness_days if x > 0)),
+        "納期遅れ": float(len(lateness_days)),
         "遅れ日数の合計": float(sum(lateness_days)),
         "標準日からのずれ日数": float(shift_days),
         "平均負荷率": round(100.0 * used_cap / total_cap, 1) if total_cap else 0.0,

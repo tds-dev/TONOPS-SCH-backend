@@ -2,7 +2,7 @@
 
 > 2026-11-27：日単位の設備候補を製品×工程区分で保存する`M_ProductProcessGroupResources`と登録画面を追加。同じオーダー・区分の設備を統一する。分単位は工程候補を維持。既存DBには追加SQLの手動適用が必要。詳細は[製品×工程区分の設備候補](PROCESS_GROUP_RESOURCES.md)を参照。
 
-> 2026-11-24：日単位計画モード（日次バケット方式、`TimeUnit = 'DAY'`）を実装し、アプリの既定時間単位を `DAY` へ変更（既存の分単位計算 `MINUTE` は維持）。25テーブル・278カラム。工程区分マスタ `M_ProcessGroups`、製品の日上限除外 `M_Product.ExcludeFromDailyCap`、製品工程の日次項目（`ProcessGroupID`・`StandardOffsetDays`・`DurationDays`・`MinLagDays`・`MaxLagDays`）、作業者の1日作業台数上限 `M_Workers.MaxDailyQuantity` を追加し、`T_Orders` のWBS番号一意制約を撤廃、`T_PlanAssignments` は `ResourceID`・`WorkerID` のどちらか一方以上必須へ変更した。`T_OrderWorkers`・作業者勤務・例外休日・スキルマップを日単位計算へ接続し、計画ボードにExcel風一覧ビュー・作業者ボード・作業者別日別負荷表を追加。詳細は[日単位計画モード仕様](DAY_BUCKET_MODE_20261124.md)を参照。
+> 2026-11-24：日単位計画モード（日次バケット方式、`TimeUnit = 'DAY'`）を実装し、アプリの既定時間単位を `DAY` へ変更（既存の分単位計算 `MINUTE` は維持）。25テーブル・278カラム。工程区分マスタ `M_ProcessGroups`、製品の日上限除外 `M_Product.ExcludeFromDailyCap`、製品工程の日次項目（`ProcessGroupID`・`StandardOffsetDaysBefore`・`StandardOffsetDaysAfter`・`DurationDays`・`MinLagDays`・`MaxLagDays`）、作業者の1日作業台数上限 `M_Workers.MaxDailyQuantity` を追加し、`T_Orders` のWBS番号一意制約を撤廃、`T_PlanAssignments` は `ResourceID`・`WorkerID` のどちらか一方以上必須へ変更した。`T_OrderWorkers`・作業者勤務・例外休日・スキルマップを日単位計算へ接続し、計画ボードにExcel風一覧ビュー・作業者ボード・作業者別日別負荷表を追加。詳細は[日単位計画モード仕様](DAY_BUCKET_MODE_20261124.md)を参照。
 
 > 2026-11-20：オーダーの担当者を複数登録できるよう、`T_Orders.WorkerID` を削除し、`T_OrderWorkers`（`OrderWorkerID`・`OrderID`・`WorkerID`、監査列なし）へ変更。APIは `workerIds` 配列を使用し、未送信は維持、空配列は全解除。担当者の変更は計画計算へ反映しない。既存DBの構造変更・データ移行は自動実行しない。
 
@@ -149,7 +149,7 @@ flowchart TD
 1. **マスタ登録**: フロントエンドの「マスタ」からリソース、カレンダー、製品・工程、段取り替え、作業者、計算設定を管理する。作業者設定は保存・稼働表示までで、計算には未連携。拠点の登録はAPI / Swaggerを使用する。
 2. **オーダー登録** → **作業生成**: オーダーの登録・製品変更時に、製品に属する工程をタスクとして保存します。候補・前後関係は利用時に現在の製品マスタから組み立てます。
    所要時間 = 製品工程（M_ProductProcesses）の `SetupMinutes` + `FixedMinutes` + 切り上げ（数量 × `ProcessingMinutes`）。準備・固定のNULLは計算時に0分とする。設備未登録でも工程の時間を登録できる。
-3. **計画作成**: 計画期間（拠点の現地時刻）と計算設定を指定。日単位では参照出荷日範囲も任意で指定できます。出荷日（未指定時は納期）が開始日から終了日までのオーダーを参照し、片方でも空欄なら日付で絞り込みません。現在のマスタ計画が「元計画（BasePlanID）」になります。
+3. **計画作成**: 計画期間（拠点の現地時刻）と計算設定を指定。日単位では参照出荷日範囲も任意で指定できます。出荷日が開始日から終了日までのオーダーを参照し、片方でも空欄なら日付で絞り込みません。現在のマスタ計画が「元計画（BasePlanID）」になります。
 4. **計算実行**: ワーカーが CP-SAT で割付を計算し、KPI と違反（課題）を保存します。
 5. **調整**: 計画ボードでドラッグ（移動・リサイズ）、固定・解除、割付を外す、未割付作業の配置。
    保存の前にサーバーで検証し、適用できない変更は元に戻します。手動で動かした作業は固定され、
@@ -408,7 +408,7 @@ erDiagram
 | CalculationSettingID | INT PK | |
 | LocationID | INT FK | |
 | CalculationSettingName | NVARCHAR(100) | 例: 納期優先、段取り最小 |
-| TimeUnit | NVARCHAR(10) | `MINUTE`・`DAY`を保存できるが、どちらも分単位で計算。日単位の意味・計算方法は正式情報を確認して決定する |
+| TimeUnit | NVARCHAR(10) | `MINUTE` は分単位、`DAY` は拠点の稼働日を使った日単位で計算する |
 | ObjectiveWeightsJSON | NVARCHAR(MAX) | 目的関数の重み（[4.3](#43-目的関数最小化)） |
 | FrozenWindowHours | INT | 確定期間（時間）。計画開始からこの時間内は元計画を固定し、新しい作業を始めない |
 | IsDefault | BIT | 計画作成時にプロファイル未指定なら使う |
@@ -434,6 +434,8 @@ erDiagram
 | ProcessingMinutes | DECIMAL(12,4) | 工程共通の数量1当たりの時間（分） |
 | MinLagAfterMin | INT | 次工程までの最小待ち時間（分）。例: 発酵60分 |
 | MaxLagAfterMin | INT NULL | 次工程までの最大待ち時間（分）。NULLは上限なし |
+| StandardOffsetDaysBefore | INT NULL | 出荷前の作業開始日目安。0以上の稼働日数。両方NULLなら目安のない出荷前工程 |
+| StandardOffsetDaysAfter | INT NULL | 出荷後の作業開始日目安。1以上の稼働日数。出荷前との同時指定不可。出荷翌稼働日から配置でき、出荷遅延判定の対象外 |
 | AllowedWeekdaysJSON | NVARCHAR(MAX) | 日曜0～土曜6。初期値は全曜日許可 |
 | WeekdayRestrictionEnabled | BIT | 曜日制限だけの有効状態。初期値1 |
 | WeekdayRestrictionStartAt / WeekdayRestrictionEndAt | DATETIME2(7) NULL | 計画開始日時で判定する日本時間の適用期間。NULL側は無制限 |
@@ -469,7 +471,7 @@ erDiagram
 | CustomerName | NVARCHAR(100) | |
 | ReleaseAt | DATETIME2(7) NULL | 着手可能日時（日本時間） |
 | DeadLine | DATETIME2(7) NULL | 納期（日本時間） |
-| ShippingDate | DATETIME2(7) NULL | 任意の出荷日時（日本時間）。自動計算の納期条件には使用しない |
+| ShippingDate | DATETIME2(7) NOT NULL | 出荷日時（日本時間）。日単位計算の作業日目安と出荷期限の基準 |
 | Priority | INT | 1 = 最優先 … 100（既定 50） |
 | Status | NVARCHAR(20) | 値: `OPEN`（未計画）`PLANNED`（計画済）`IN_PROGRESS` `DONE` `CANCELLED` |
 | Remarks | NVARCHAR(500) | |
