@@ -31,6 +31,7 @@ from app.models.transactions import (  # noqa: F401
     Plan,
     PlanAssignment,
     PlanKpi,
+    PlanOrderRemark,
     PlanViolation,
     SolverRun,
     Task,

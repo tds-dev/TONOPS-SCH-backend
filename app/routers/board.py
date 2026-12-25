@@ -13,7 +13,7 @@ from app.engine.common.result import Violation
 from app.models.transactions import Plan
 from app.routers.deps import current_user
 from app.schemas.base import ApiModel
-from app.services.board_service import build_board
+from app.services.board_service import build_board, save_plan_order_remark
 from app.services.compare_service import compare_plans, dispatch_list
 from app.services.edit_service import ChangeRequest, evaluate_edit, save_edit
 
@@ -27,6 +27,8 @@ class AssignmentChange(ApiModel):
     resource_id: int | None = None
     # 日単位計画で割り当てる作業者ID。分単位計画では未指定。
     worker_id: int | None = None
+    # 複数人は全員を指定する。省略時は既存の担当者を維持する。
+    worker_ids: list[int] | None = None
     start_at: datetime | None = None  # オフセットなしは拠点の現地時刻
     end_at: datetime | None = None  # 指定時はリサイズ。省略時は所要時間を維持
     is_locked: bool | None = None
@@ -55,6 +57,18 @@ class EditOut(ApiModel):
     soft: list[ViolationOut]
     kpis: dict[str, float]
     changed_task_ids: list[int]
+
+
+# 計画ボードのオーダー行備考の登録・更新入力。
+class PlanOrderRemarkBody(ApiModel):
+    remarks: str | None = None
+
+
+# 計画ボードのオーダー行備考の保存結果。
+class PlanOrderRemarkOut(ApiModel):
+    plan_id: int
+    order_id: int
+    remarks: str | None = None
 
 
 # 計画を取得し、存在しない場合は見つからない理由を返す。
@@ -111,6 +125,20 @@ def patch_assignments(plan_id: int, body: EditBody, db: Session = Depends(get_db
     """移動・リサイズ・ロック・解除・配置・割付解除を保存し、KPI と課題を再計算する。"""
     result = save_edit(db, _plan_or_404(db, plan_id), _requests(body), user, body.lock_moved, body.force)
     return _out(result)
+
+
+@router.put("/plans/{plan_id}/orders/{order_id}/remarks", response_model=PlanOrderRemarkOut)
+def put_plan_order_remark(
+    plan_id: int,
+    order_id: int,
+    body: PlanOrderRemarkBody,
+    db: Session = Depends(get_db),
+    user: str = Depends(current_user),
+):
+    """計画ボード（Excel風一覧）のオーダー行ごとの備考を保存・削除する。"""
+    plan = _plan_or_404(db, plan_id)
+    saved = save_plan_order_remark(db, plan, order_id, body.remarks, user)
+    return PlanOrderRemarkOut(plan_id=plan.PlanID, order_id=order_id, remarks=saved)
 
 
 @router.get("/dispatch")

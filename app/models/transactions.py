@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -112,6 +113,7 @@ class Task(AuditMixin, Base):
     """オーダーごとの作業。設備候補・前後関係は製品工程から計算時に組み立てる。"""
 
     __tablename__ = "T_Tasks"
+    __table_args__ = (CheckConstraint("RequiredWorkerCount >= 1", name="RequiredWorkerCount"),)
     # 計画・違反・実績から同じ作業を参照する識別番号。
     TaskID = Column(Integer, primary_key=True, autoincrement=True)
     # タスクの所属先は、変更後のオーダーテーブルを参照する。
@@ -120,6 +122,8 @@ class Task(AuditMixin, Base):
     ProductProcessID = Column(Integer, ForeignKey("M_ProductProcesses.ProductProcessID"), nullable=True)
     # 作成時に工程の役割をコピーし、以降はタスク自身の値だけを参照する。
     RequiredWorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
+    # 人数不足でも1人以上いれば日単位の割付を許可する。
+    RequiredWorkerCount = Column(Integer, nullable=False, default=1, server_default=text("1"))
     # 生成時点の名称・表示順。計算上の工程順序は製品マスタを参照する。
     TaskName = Column(String(200), nullable=False)
     Sequence = Column(Integer, nullable=False, default=0)
@@ -174,21 +178,64 @@ class PlanAssignment(AuditMixin, Base):
     __table_args__ = (
         UniqueConstraint("PlanID", "TaskID"),
         CheckConstraint("EndAt > StartAt", name="EndAfterStart"),
-        CheckConstraint("ResourceID IS NOT NULL OR WorkerID IS NOT NULL", name="ResourceOrWorker"),
         CheckConstraint(in_check("Source", ASSIGNMENT_SOURCES), name="Source"),
         Index("IX_T_PlanAssignments_PlanID_ResourceID_StartAt", "PlanID", "ResourceID", "StartAt"),
     )
     AssignmentID = Column(BigId, primary_key=True, autoincrement=True)
     PlanID = Column(Integer, ForeignKey("T_Plans.PlanID", ondelete="CASCADE"), nullable=False)
     TaskID = Column(Integer, ForeignKey("T_Tasks.TaskID"), nullable=False)
-    # 分単位計算では設備、日単位計算では作業者を割り付けるため、どちらか一方以上の指定を必須とする。
+    # 日単位の担当者は割付に紐づく全員を子テーブルで管理する。
     ResourceID = Column(Integer, ForeignKey("M_Resources.ResourceID"), nullable=True)
-    WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=True)
     StartAt = Column(DateTime, nullable=False)  # 日本時間。タスク開始時刻（段取りは SetupMinutes として直前に置く）
     EndAt = Column(DateTime, nullable=False)  # 日本時間
     SetupMinutes = Column(Integer, nullable=False, default=0)
     IsLocked = Column(Boolean, nullable=False, default=False)
     Source = Column(String(10), nullable=False, default="SOLVER")
+
+    # 一覧でも担当者を一括取得し、割付解除時は紐付けも削除する。
+    worker_links = relationship(
+        "PlanAssignmentWorker", cascade="all, delete-orphan", lazy="selectin",
+        order_by="PlanAssignmentWorker.WorkerID",
+    )
+
+    @property
+    def worker_ids(self) -> tuple[int, ...]:
+        """選択順で差分が発生しないよう、全員のIDを昇順で返す。"""
+        return tuple(sorted(link.WorkerID for link in self.worker_links))
+
+    @worker_ids.setter
+    def worker_ids(self, ids: tuple[int, ...]) -> None:
+        """担当者の変更時は継続する行を再利用し、追加・解除分だけを保存する。"""
+        existing = {link.WorkerID: link for link in self.worker_links}
+        self.worker_links = [
+            existing[wid] if wid in existing else PlanAssignmentWorker(WorkerID=wid)
+            for wid in sorted(set(ids))
+        ]
+
+
+class PlanAssignmentWorker(Base):
+    """同じタスクの日時・設備を共有する計画ごとの担当者。"""
+
+    __tablename__ = "T_PlanAssignmentWorkers"
+    __table_args__ = (UniqueConstraint("AssignmentID", "WorkerID"),)
+    PlanAssignmentWorkerID = Column(BigId, primary_key=True, autoincrement=True)
+    AssignmentID = Column(BigId, ForeignKey("T_PlanAssignments.AssignmentID", ondelete="CASCADE"), nullable=False)
+    WorkerID = Column(Integer, ForeignKey("M_Workers.WorkerID"), nullable=False)
+
+
+class PlanOrderRemark(AuditMixin, Base):
+    """計画ボード（Excel風一覧）で計画×オーダーごとに保持する備考。"""
+
+    __tablename__ = "T_PlanOrderRemarks"
+    __table_args__ = (
+        UniqueConstraint("PlanID", "OrderID"),
+    )
+    # 計画×オーダー備考の識別番号と、対象の計画・オーダーへの参照。
+    PlanOrderRemarkID = Column(Integer, primary_key=True, autoincrement=True)
+    PlanID = Column(Integer, ForeignKey("T_Plans.PlanID", ondelete="CASCADE"), nullable=False)
+    OrderID = Column(Integer, ForeignKey("T_Orders.OrderID"), nullable=False)
+    # 計画ボード上でオーダー行ごとに記録する備考（最大500文字）。
+    Remarks = Column(String(500), nullable=True)
 
 
 class SolverRun(AuditMixin, Base):
