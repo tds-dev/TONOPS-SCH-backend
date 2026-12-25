@@ -2,7 +2,7 @@
 
 制約:
   * 各タスクは計画期間内の稼働日（0 .. num_days - 1）を選ぶ
-  * 同一オーダー×同一工程区分で作業者変数・リソース変数を1組共有する（ハイブリッド方式）
+  * 同一オーダー×同一工程区分で共通担当者・リソースを共有し、タスク別に必要人数まで追加する
   * 作業者の出勤可能日（全休除外・半休は出勤扱い）と工程の許可曜日を守る
   * 同一オーダーの隣接工程は MinLagDays / MaxLagDays の稼働日間隔を守る
   * 作業者・設備ごとに通常日は先頭工程、日別設定日は後続工程も含めて同一オーダー・工程区分を1日1回計上する
@@ -10,7 +10,7 @@
   * ロック済みタスクは位置・作業者・リソースを固定する
 目的関数:
   * 未割付の最小化 ＞ 出荷日超過（出荷日−1稼働日超）の最小化 ＞
-    標準日からの後ろ倒し（重）＞ 標準日からの前倒し（軽）＞ 安定性
+    担当者数不足 ＞ 標準日からの後ろ倒し（重）＞ 標準日からの前倒し（軽）＞ 安定性
 """
 from collections import defaultdict
 from collections.abc import Callable, Iterator
@@ -42,6 +42,8 @@ DAY_DEFAULT_WEIGHTS = {
     "early_shift": 100,
     # 作業者の優先割り当ての重み
     "worker_priority": 50,
+    # 未割付・納期遅れより軽く、標準日からの小さなずれより重く評価する。
+    "worker_shortage": 1_000,
     # 前回計画からの変更を抑える重み
     "stability": 0,
 }
@@ -55,6 +57,8 @@ class _DayTaskVars:
     end_day: Any  # IntVar
     # worker_id -> BoolVar（非ロックタスクは同一オーダー×工程区分の共有変数を参照）
     worker_vars: dict[int, Any] = field(default_factory=dict)
+    # 共通担当者とは別に、このタスクだけを担当する人を選ぶ。
+    extra_workers: dict[int, Any] = field(default_factory=dict)
     # (worker_id, start_day_idx) -> BoolVar（通常日の計上対象工程のみ作成）
     slot_vars: dict[tuple[int, int], Any] = field(default_factory=dict)
     # start_day_idx -> BoolVar（後続工程などの開始日変数）
@@ -194,16 +198,10 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
         if not free_tasks:
             continue
 
-        # 区分内にロック済みタスクがある場合、非ロックタスクの作業者候補はロック済みの作業者に揃える。
-        locked_workers = {t.lock.worker_id for t in locked_tasks if t.lock is not None}
-        if len(locked_workers) >= 2:
-            # 複数作業者が既に手動ロックされている場合は、全ロックと統一できる作業者が存在しない。
-            group_candidate_wids: list[int] = []
-        elif len(locked_workers) == 1:
-            lw = next(iter(locked_workers))
-            group_candidate_wids = [lw] if any(lw in t.eligible_worker_ids for t in free_tasks) else []
-        else:
-            group_candidate_wids = sorted({wid for t in free_tasks for wid in t.eligible_worker_ids})
+        # 固定済みの全工程に共通する人を共通担当候補にする。追加担当者は工程ごとに選べる。
+        locked_sets = [set(t.lock.worker_ids) for t in locked_tasks if t.lock is not None]
+        common_locked = set.intersection(*locked_sets) if locked_sets else None
+        group_candidate_wids = sorted({wid for t in free_tasks for wid in t.eligible_worker_ids})
 
         # 区分内のリソース必須タスクについて、ロック済みリソースとの整合をとった共通候補を求める。
         locked_res_tasks = [t for t in locked_tasks if t.requires_resource]
@@ -212,11 +210,12 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
         single_locked_rid = (
             next(iter(locked_resources)) if len(locked_resources) == 1 and None not in locked_resources else None
         )
-        # ロック済みリソースに担当作業者が固定されている場合、同一区分の作業者候補もその範囲に揃える。
+        # 固定設備の制限は共通担当者に適用する。設備不要の工程の追加担当者には適用しない。
         if single_locked_rid is not None:
             locked_res = p.resources.get(single_locked_rid)
             if locked_res is not None and locked_res.allowed_worker_ids is not None:
-                group_candidate_wids = [wid for wid in group_candidate_wids if wid in locked_res.allowed_worker_ids]
+                if common_locked is not None:
+                    common_locked.intersection_update(locked_res.allowed_worker_ids)
 
         # 各非ロックタスクの実行可能な (作業者 -> 開始稼働日一覧) とリソース候補を事前算出する。
         task_valid_days: dict[int, dict[int, list[int]]] = {}
@@ -291,6 +290,11 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
             wid: m.NewBoolVar(f"dgw_{gtag}_{wid}") for wid in usable_group_wids
         }
 
+        if common_locked is not None:
+            for wid, selected in group_worker_vars.items():
+                if wid not in common_locked:
+                    m.Add(selected == 0)
+
         # 区分内のリソース必須タスクで共有するリソース変数を1組だけ作成する。
         res_tasks = [t for t in schedulable_tasks if t.requires_resource]
         usable_group_rids = sorted({rid for t in res_tasks for rid in task_res_candidates[t.id]})
@@ -350,6 +354,9 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
                     bad_vars = [dv for d, dv in tv.day_vars.items() if d not in allowed_days]
                     if bad_vars:
                         m.Add(sum(bad_vars) + wv <= 1)
+
+            if task.required_worker_count > 1:
+                _add_extra_workers(ctx, tv, valid_by_worker)
 
             # 同一区分内でタスク固有に許可されないリソース候補がある場合は禁止する。
             if task.requires_resource:
@@ -431,6 +438,27 @@ def _add_tasks(ctx: _DayBuildContext) -> None:
                     for rid, rv in group_resource_vars.items():
                         m.AddHint(rv, 1 if rid == hint.resource_id else 0)
                     resource_hint_set = True
+
+
+def _add_extra_workers(
+    ctx: _DayBuildContext, tv: _DayTaskVars, valid_by_worker: dict[int, list[int]]
+) -> None:
+    """日程と設備は共通担当者と共有し、空き・スキル条件を満たす追加担当だけを選択する。"""
+    m, p = ctx.model, ctx.problem
+    starts = _task_start_day_exprs(tv)
+    for wid, days in valid_by_worker.items():
+        selected = m.NewBoolVar(f"dextra_{tv.task.id}_{wid}")
+        tv.extra_workers[wid] = selected
+        # 未割付または勤務できない日から開始する場合は選択不可。共通担当者との重複も防ぐ。
+        available = set(days)
+        unavailable = sum(expr for day, expr in starts.items() if day not in available)
+        m.Add(selected + unavailable <= tv.scheduled)
+        m.Add(selected + tv.worker_vars[wid] <= 1)
+        for rid, rv in tv.resource_vars.items():
+            allowed = p.resources[rid].allowed_worker_ids
+            if allowed is not None and wid not in allowed:
+                m.Add(selected + rv <= 1)
+    m.Add(sum(tv.extra_workers.values()) <= tv.task.required_worker_count - 1)
 
 
 # タスクが各開始稼働日に配置されたかを表す線形表現（開始日 -> 変数または和）を返す。
@@ -540,6 +568,21 @@ def _exception_day_slots(
                 # 当日の作業と担当先の選択が両方成立するときだけ数量を加える。
                 used = m.NewBoolVar(f"dexc_used_{tag}_{target_id}")
                 m.AddMinEquality(used, [active, choices[target_id]])
+                if not for_resource:
+                    # 日別設定日は後続工程だけの参加も含め、同じ人・日・区分を一度だけ数える。
+                    flags = [used]
+                    for tv in tasks:
+                        extra = tv.extra_workers.get(target_id)
+                        if extra is None:
+                            continue
+                        occupied = _task_day_active_vars(ctx, tv).get(day)
+                        if occupied is not None:
+                            flag = m.NewBoolVar(f"dexc_extra_{tv.task.id}_{target_id}_{day}")
+                            m.AddMinEquality(flag, [extra, occupied])
+                            flags.append(flag)
+                    if len(flags) > 1:
+                        used = m.NewBoolVar(f"dexc_any_{tag}_{target_id}")
+                        m.AddMaxEquality(used, flags)
                 yield target_id, day, representative, used
 
 
@@ -576,6 +619,16 @@ def _add_daily_capacity(ctx: _DayBuildContext, fixed: DailyLoads) -> None:
                 if 0 <= d < p.num_days and d not in p.workers[wid].daily_quantity_exceptions:
                     free_terms[(wid, d)].append((x, qty, task.process_group_id))
                     worker_day_slots[(wid, d)].append(x)
+
+        # 通常日の追加担当者にも工程の全台数を計上する。設備の負荷は工程単位で別途集計。
+        for wid, selected in tv.extra_workers.items():
+            for d, active in _task_day_active_vars(ctx, tv).items():
+                if d in p.workers[wid].daily_quantity_exceptions:
+                    continue
+                used = m.NewBoolVar(f"dextra_day_{task.id}_{wid}_{d}")
+                m.AddMinEquality(used, [selected, active])
+                free_terms[(wid, d)].append((used, qty, task.process_group_id))
+                worker_day_slots[(wid, d)].append(used)
 
         if task.counts_for_resource_cap and tv.resource_vars:
             for (wid, d), xs in worker_day_slots.items():
@@ -963,11 +1016,13 @@ def _add_objective(ctx: _DayBuildContext) -> None:
     late_shift_w = ctx.weight("late_shift")
     early_shift_w = ctx.weight("early_shift")
     worker_priority_w = ctx.weight("worker_priority")
+    shortage_w = ctx.weight("worker_shortage")
     stab_w = ctx.weight("stability")
     ctx.objective_weights = {
         "unscheduled": unsched_w, "lateness": late_w, "task_deadline": task_deadline_w,
         "grouping": grouping_w,
         "late_shift": late_shift_w, "early_shift": early_shift_w,
+        "worker_shortage": shortage_w,
         "worker_priority": worker_priority_w, "stability": stab_w,
     }
 
@@ -976,6 +1031,10 @@ def _add_objective(ctx: _DayBuildContext) -> None:
     for tv in ctx.task_vars.values():
         if not tv.task.is_post_shipment:
             pre_shipment_by_order[tv.task.order_id].append(tv)
+        # 未割付時も不足分を免除して有利にならないよう、確保できた追加人数に応じて減点を減らす。
+        if tv.extra_workers:
+            target = tv.task.required_worker_count - 1
+            ctx.add_penalty(target - sum(tv.extra_workers.values()), shortage_w)
         order = p.orders.get(tv.task.order_id)
         # 納期制約がHARDのときは、オーダー優先度倍率を未割付ペナルティへ適用して高優先度オーダーを守る。
         if p.lateness_hard and order is not None:
@@ -1038,9 +1097,10 @@ def _add_objective(ctx: _DayBuildContext) -> None:
             m.Add(dev >= tv.start_day - task.hint.start_day).OnlyEnforceIf(tv.scheduled)
             m.Add(dev >= task.hint.start_day - tv.start_day).OnlyEnforceIf(tv.scheduled)
             ctx.add_penalty(dev, stab_w * 10)
-            w_var = tv.worker_vars.get(task.hint.worker_id)
-            if w_var is not None:
-                ctx.add_penalty(1 - w_var, stab_w * 30)
+            for wid in task.hint.worker_ids:
+                w_var = tv.worker_vars.get(wid)
+                if w_var is not None:
+                    ctx.add_penalty(1 - w_var - tv.extra_workers.get(wid, 0), stab_w * 30)
             if task.hint.resource_id is not None:
                 r_var = tv.resource_vars.get(task.hint.resource_id)
                 if r_var is not None:
@@ -1063,7 +1123,7 @@ def _locked_assignments(problem: DayProblem) -> list[SAssignment]:
             end=t.lock.end_day,
             setup=0,
             locked=True,
-            worker_id=t.lock.worker_id,
+            worker_ids=t.lock.worker_ids,
         )
         for t in problem.tasks.values()
         if t.lock is not None
@@ -1113,6 +1173,10 @@ def solve_day_problem(
         if not solver.BooleanValue(tv.scheduled):
             continue
         chosen_worker = next(wid for wid, wv in tv.worker_vars.items() if solver.BooleanValue(wv))
+        # 固定配置では追加担当も含めて保持する。共通担当が誰でも同じ組合せは同一結果とする。
+        assigned_workers = tv.task.lock.worker_ids if tv.task.lock else tuple(sorted(
+            [chosen_worker] + [wid for wid, selected in tv.extra_workers.items() if solver.BooleanValue(selected)]
+        ))
         chosen_resource = next((rid for rid, rv in tv.resource_vars.items() if solver.BooleanValue(rv)), None)
         result.assignments.append(SAssignment(
             task_id=tv.task.id,
@@ -1121,6 +1185,6 @@ def solve_day_problem(
             end=solver.Value(tv.end_day),
             setup=0,
             locked=tv.task.lock is not None,
-            worker_id=chosen_worker,
+            worker_ids=assigned_workers,
         ))
     return result

@@ -304,6 +304,7 @@ class ProductProcess(AuditMixin, Base):
         CheckConstraint("StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysBefore >= 0", name="StandardOffsetDaysBefore"),
         CheckConstraint("StandardOffsetDaysAfter IS NULL OR StandardOffsetDaysAfter >= 1", name="StandardOffsetDaysAfter"),
         CheckConstraint("StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysAfter IS NULL", name="StandardOffsetExclusive"),
+        CheckConstraint("DefaultWorkerCount >= 1", name="DefaultWorkerCount"),
         CheckConstraint("DurationDays >= 1", name="DurationDays"),
         CheckConstraint("MinLagDays >= 0", name="MinLagDays"),
         CheckConstraint("MaxLagDays IS NULL OR MaxLagDays >= MinLagDays", name="LagDaysRange"),
@@ -325,6 +326,8 @@ class ProductProcess(AuditMixin, Base):
     ProcessGroupID = Column(Integer, ForeignKey("M_ProcessGroups.ProcessGroupID"), nullable=True)
     # タスクの必要役割の初期値。工程で決まらない場合は未設定。
     DefaultWorkerRoleID = Column(Integer, ForeignKey("M_WorkerRoles.WorkerRoleID"), nullable=True)
+    # 新規タスクに引き継ぐ人数。既存タスクの個別設定は変更しない。
+    DefaultWorkerCount = Column(Integer, nullable=False, default=1, server_default=text("1"))
     # 準備・固定・数量当たりの作業時間は未設定（日単位計算など）でNULLを許可する。
     SetupMinutes = Column(Integer, nullable=True)
     FixedMinutes = Column(Integer, nullable=True)

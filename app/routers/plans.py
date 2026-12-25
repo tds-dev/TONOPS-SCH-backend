@@ -92,6 +92,9 @@ class AssignmentView(ApiModel):
     # 日単位計画で割り当てた作業者ID・作業者名。分単位計画ではNone。
     worker_id: int | None = None
     worker_name: str | None = None
+    # 旧クライアント向けに先頭のIDと氏名も残す。
+    worker_ids: list[int]
+    worker_names: list[str]
     start_at: JstDatetime
     end_at: JstDatetime
     setup_minutes: int
@@ -221,26 +224,30 @@ def cancel_run(run_id: int, db: Session = Depends(get_db)):
 # 対象計画の割付と、表示に必要なタスク・設備・作業者情報を返す。
 @router.get("/plans/{plan_id}/assignments", response_model=list[AssignmentView])
 def list_assignments(plan_id: int, db: Session = Depends(get_db)):
-    _plan_or_404(db, plan_id)
+    plan = _plan_or_404(db, plan_id)
     rows = db.execute(
-        select(PlanAssignment, Task, Order, Resource, Worker)
+        select(PlanAssignment, Task, Order, Resource)
         .join(Task, Task.TaskID == PlanAssignment.TaskID)
         .join(Order, Order.OrderID == Task.OrderID)
         .outerjoin(Resource, Resource.ResourceID == PlanAssignment.ResourceID)
-        .outerjoin(Worker, Worker.WorkerID == PlanAssignment.WorkerID)
         .where(PlanAssignment.PlanID == plan_id)
         .order_by(PlanAssignment.StartAt, PlanAssignment.AssignmentID)
     ).all()
+    names = {w.WorkerID: w.WorkerName for w in db.scalars(
+        select(Worker).where(Worker.LocationID == plan.LocationID)
+    )} if any(a.worker_ids for a, *_ in rows) else {}
     return [
         AssignmentView(
             assignment_id=a.AssignmentID, task_id=t.TaskID, order_id=j.OrderID, wbs_number=j.WBSNumber,
             task_name=t.TaskName,
             resource_id=r.ResourceID if r else None, resource_name=r.ResourceName if r else None,
-            worker_id=w.WorkerID if w else None, worker_name=w.WorkerName if w else None,
+            worker_id=a.worker_ids[0] if a.worker_ids else None,
+            worker_name=names.get(a.worker_ids[0]) if a.worker_ids else None,
+            worker_ids=list(a.worker_ids), worker_names=[names.get(wid, f"#{wid}") for wid in a.worker_ids],
             start_at=a.StartAt, end_at=a.EndAt, setup_minutes=a.SetupMinutes,
             is_locked=a.IsLocked, source=a.Source,
         )
-        for a, t, j, r, w in rows
+        for a, t, j, r in rows
     ]
 
 

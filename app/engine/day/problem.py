@@ -142,11 +142,16 @@ class DayOrder:
 class DayLock:
     """ロック済みまたは前回計画の割付位置（作業者・リソースと開始・終了の稼働日番号）。"""
 
-    worker_id: int
+    worker_ids: tuple[int, ...]
     start_day: int
     end_day: int  # 終了日を含む閉区間（duration_days=1ならstart_day==end_day）
     # リソース割付済みタスクの設備・治具ID。リソース不要工程ではNone。
     resource_id: int | None = None
+
+    @property
+    def worker_id(self) -> int:
+        """従来の単一スロット表現に使う代表ID。全員の負荷はworker_idsで評価する。"""
+        return self.worker_ids[0]
 
 
 @dataclass
@@ -192,6 +197,8 @@ class DayTask:
     deadline_day_idx: int | None = None
     lock: DayLock | None = None
     hint: DayLock | None = None
+    # 最低1人で配置できるが、目標人数に足りない分をSOFT違反にする。
+    required_worker_count: int = 1
 
     @property
     def is_post_shipment(self) -> bool:

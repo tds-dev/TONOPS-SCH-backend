@@ -42,6 +42,8 @@ class ChangeRequest:
     resource_id: int | None = None
     # 日単位計画での作業者変更・配置に使う作業者ID。
     worker_id: int | None = None
+    # 複数人は全員を指定する。省略時は既存の担当者を維持する。
+    worker_ids: list[int] | None = None
     start_at: datetime | None = None
     end_at: datetime | None = None
     is_locked: bool | None = None
@@ -140,6 +142,7 @@ def _to_day_changes(
         out.append(DayChange(
             task_id=task_id,
             worker_id=r.worker_id,
+            worker_ids=tuple(r.worker_ids) if r.worker_ids is not None else None,
             resource_id=r.resource_id,
             start_day=start_day,
             end_day=end_day,
@@ -237,10 +240,10 @@ def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
             continue
         a, b = new[task_id], before.get(task_id)
         if day_mode:
-            moved = b is None or (a.worker_id, a.resource_id, a.start, a.end) != (b.worker_id, b.resource_id, b.start, b.end)
+            moved = b is None or (a.worker_ids, a.resource_id, a.start, a.end) != (b.worker_ids, b.resource_id, b.start, b.end)
             if moved or b is None or a.locked != b.locked:
                 row.ResourceID = a.resource_id
-                row.WorkerID = a.worker_id
+                row.worker_ids = a.worker_ids
                 row.StartAt = problem.day_to_start_dt(a.start)
                 row.EndAt = problem.day_to_end_dt(a.end)
                 row.SetupMinutes, row.IsLocked = 0, a.locked
@@ -260,7 +263,7 @@ def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
         if task_id not in rows:  # 未割付タスクを配置した
             if day_mode:
                 row = PlanAssignment(
-                    PlanID=plan.PlanID, TaskID=task_id, ResourceID=a.resource_id, WorkerID=a.worker_id,
+                    PlanID=plan.PlanID, TaskID=task_id, ResourceID=a.resource_id, worker_ids=a.worker_ids,
                     StartAt=problem.day_to_start_dt(a.start), EndAt=problem.day_to_end_dt(a.end),
                     SetupMinutes=0, IsLocked=a.locked, Source="MANUAL", CreatedBy=user,
                 )
@@ -283,6 +286,9 @@ def save_edit(db: Session, plan: Plan, requests: list[ChangeRequest], user: str,
         final_inputs = CalculationInputs()
         final_inputs.record_rows(rows[task_id] for task_id in new)
         assignments = list(final_inputs.rows.get(PlanAssignment.__tablename__, {}).values())
+        # 自動計算の保存結果と同じ形式で手動変更後の担当者も記録する。
+        for assignment in assignments:
+            assignment["WorkerIDs"] = list(rows[assignment["TaskID"]].worker_ids)
         saved = SavedCalculation(assignments, kpis, violations)
     plan.UpdatedBy = user
     db.commit()

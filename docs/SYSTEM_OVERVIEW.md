@@ -121,7 +121,8 @@ routers（REST の入出力） → services（業務ロジック・トランザ�
 | リソース候補 | M_ProductProcessResourcesから組み立て | 候補は設備・グループを保持。所要時間は工程の共通時間とオーダー数量から求める。タスク用の保存先は持たない |
 | 依存関係 | M_ProductProcessesから組み立て | 製品内の隣接工程のFS関係と最小・最大待ち時間（分単位・日単位） |
 | 計画 | T_Plans | スケジュールの 1 つの版。下書き → マスタ（承認） |
-| 割付 | T_PlanAssignments | 計画内で「作業 × 設備（分モード）または作業者（日モード） × 日時」を決めたもの |
+| 割付 | T_PlanAssignments | 計画内でタスクの日時と設備を決めたもの |
+| 割付作業者 | T_PlanAssignmentWorkers | 1件の割付に参加する作業者を1人1行で保存 |
 | 計算（ソルバー実行） | T_SolverRunResult | エンジンによる自動計画の 1 回分。作業キューも兼ねる |
 | 段取り替え | M_ProductSwitchTimes | 同じ設備で前後する製品工程の組合せごとに必要な切替時間（分モード） |
 | 工程の曜日制限 | M_ProductProcesses | 許可曜日・有効状態・適用開始終了日時 |
@@ -176,7 +177,7 @@ flowchart TD
 | 段取り替え | M_ProductSwitchTimes / M_ProductSwitchRules | 有効なもの。グループ指定ならそのグループのリソースに適用 |
 | 工程の曜日制限 | M_ProductProcesses | 有効かつ計画開始日時が適用期間内の場合に参照 |
 | 重み・固定期間 | M_CalculationSettings | `ObjectiveWeightsJSON`、`FrozenWindowHours`。探索時間の上限は設けない |
-| 前回の位置 | T_PlanAssignments | この計画の割付、なければ元計画（マスタ）の割付 |
+| 前回の位置 | T_PlanAssignments + T_PlanAssignmentWorkers | この計画の割付、なければ元計画（マスタ）の割付 |
 
 **前回の位置の扱い**
 
@@ -319,7 +320,9 @@ erDiagram
   M_CalculationSettings ||--o{ T_Plans : ""
   T_Plans ||--o{ T_PlanAssignments : ""
   T_Tasks ||--o{ T_PlanAssignments : ""
-  M_Resources ||--o{ T_PlanAssignments : ""
+  M_Resources |o--o{ T_PlanAssignments : ""
+  T_PlanAssignments ||--o{ T_PlanAssignmentWorkers : "担当者"
+  M_Workers ||--o{ T_PlanAssignmentWorkers : ""
   T_Plans ||--o{ T_SolverRunResult : ""
   T_Plans ||--o{ T_PlanKpis : ""
   T_Plans ||--o{ T_PlanViolations : ""
@@ -429,6 +432,7 @@ erDiagram
 | ProductID | INT FK（CASCADE） | M_Product.ProductID。製品に直接紐づく |
 | SequenceNumber | INT | 工程番号（1からの連番）。同じ製品内で一意。計算上の前後関係に使用 |
 | ProcessName | NVARCHAR(100) | 例: こねる、焼く、包装する |
+| DefaultWorkerCount | INT | デフォルト担当者数。1以上、既定1。タスク作成時にコピー |
 | SetupMinutes | INT NULL | 工程共通の準備時間（所要時間に含む）。未設定はNULL、計算時は0分 |
 | FixedMinutes | INT NULL | 工程共通の数量によらない固定時間。未設定はNULL、計算時は0分 |
 | ProcessingMinutes | DECIMAL(12,4) | 工程共通の数量1当たりの時間（分） |
@@ -484,6 +488,7 @@ erDiagram
 | OrderID | INT FK | |
 | ProductProcessID | INT FK NULL | 生成元の工程。NULL は工程に属さず計画ボードで手動配置するタスク |
 | RequiredWorkerRoleID | INT FK NULL | 作成時に工程のデフォルト役割をコピー。変更・解除はこの列のみを更新。手動タスクは登録時に指定可能 |
+| RequiredWorkerCount | INT | 必要担当者数。1以上。オーダー画面で個別に変更可能 |
 | TaskName | NVARCHAR(200) | |
 | Sequence | INT | 表示順 |
 
@@ -512,18 +517,22 @@ erDiagram
 | AssignmentID | BIGINT PK | ボードのイベント ID |
 | PlanID | INT FK（CASCADE） | (PlanID, TaskID) 一意 |
 | TaskID | INT FK | |
-| ResourceID | INT FK | |
-| WorkerID | INT FK NOT NULL | M_Workersを参照。仮データだけ設定し、通常プログラムでの参照・設定は未実装 |
+| ResourceID | INT FK NULL | 日単位で設備不要の場合はNULL |
 | StartAt / EndAt | DATETIME2(7)（日本時間） | 作業本体の開始・終了（EndAt > StartAt） |
 | SetupMinutes | INT | 段取り替え時間。StartAt の **直前** に置く（ボードでは斜線のブロック） |
-| Units | DECIMAL(5,2) | 予約 |
-| IsLocked | BIT | 固定（再計算で動かさない） |
+| IsLocked | BIT | 固定（再計算で日時・設備・担当者全員を維持） |
 | Source | NVARCHAR(10) | 値: `SOLVER` `MANUAL` `IMPORT` |
-| RowVer | INT | 楽観的排他制御 |
 
 索引: `IX_T_PlanAssignments_PlanID_ResourceID_StartAt`
 
-`WorkerID`を省略する既存の新規割付保存は、NULL不可制約により失敗する。現段階では仮データの登録・表示を対象とし、自動計算結果の保存・手動配置・計画コピーへの担当者設定は後続対応とする。
+#### T_PlanAssignmentWorkers（計画割付作業者）
+| 列 | 型 | 説明 |
+|---|---|---|
+| PlanAssignmentWorkerID | BIGINT PK | 担当者行の自動採番ID |
+| AssignmentID | BIGINT FK（CASCADE） | T_PlanAssignmentsの割付ID。割付削除時に紐付けも削除 |
+| WorkerID | INT FK | M_Workersの作業者ID。同じ割付内で重複不可 |
+
+日単位は1人以上で割付可能。必要人数を満たさない場合はSOFT違反として記録する。詳細は[日単位計画モード仕様](DAY_BUCKET_MODE_20261124.md)を参照。
 
 #### T_SolverRunResult（ソルバー実行 = 作業キュー）
 | 列 | 型 | 説明 |
@@ -580,10 +589,10 @@ R = 参照、W = 更新。ボード・ダッシュボードの「計算の入力
 |---|---|---|---|
 | 画面ヘッダーの拠点選択 | `GET /locations` | M_Locations | — |
 | ダッシュボード（`/sukettokun/`） | `GET /plans?status=MASTER,DRAFT`、`GET /plans/{id}/kpis`、`GET /plans/{id}/board`、`GET /orders` | T_Plans, T_PlanKpis, T_Orders, T_PlanAssignments, M_Resources, M_ResourceGroups, カレンダー（負荷率の分母） | — |
-| 計画一覧・比較（`/sukettokun/plans`） | `GET /plans`、`GET /calculation-settings`、`POST /plans`、`POST /plans/{id}/copy`、`POST /plans/{id}/discard` | T_Plans, M_CalculationSettings, M_Locations | T_Plans（作成・破棄）。コピー時は T_PlanAssignments / T_PlanKpis / T_PlanViolations も複製 |
-| 計画ボード（`/sukettokun/plans/{id}/board`） | `GET /plans/{id}/board`、`POST …/solve`、`GET /solver-runs/{id}/events`、`POST …/assignments/validate`、`PATCH …/assignments`、`POST …/approve`、`POST …/copy` | T_Plans, T_PlanAssignments, T_Tasks, M_ProductProcesses, M_ProductProcessResources, T_Orders, M_Product, M_Resources, M_ResourceGroups, M_Calendars・M_CalendarExceptions, M_ProductSwitchTimes・M_ProductSwitchRules, M_CalculationSettings, T_PlanKpis, T_PlanViolations, T_SolverRunResult | T_SolverRunResult（計算依頼）、T_PlanAssignments・T_PlanKpis・T_PlanViolations（計算結果・手動編集）、T_Plans（承認・置換）、T_Orders.Status（承認時 OPEN→PLANNED） |
-| 計画比較（`/sukettokun/plans/compare?a=&b=`） | `GET /plans/compare`、`POST …/approve`、`POST …/discard` | T_Plans, T_PlanKpis, T_PlanAssignments, T_Tasks, T_Orders, M_Resources | T_Plans（承認・破棄） |
-| オーダー（`/sukettokun/orders`） | `GET /orders`、`GET /products`、`GET /resources`、`GET /resource-groups`、`GET /orders/{id}/tasks`、`GET /orders/{id}/dependencies`、`POST /orders/{id}/generate-tasks`、`POST /tasks`、`PATCH /tasks/{id}`、`DELETE /tasks/{id}`、`GET /worker-roles` | T_Orders, M_Product, T_Tasks, M_Resources, M_ResourceGroups, M_ProductProcesses, M_ProductProcessResources（作業条件の組み立て） | T_Tasks（工程からの生成・手動追加・編集・削除・役割変更）、T_PlanViolations・T_PlanKpis（手動タスク削除時の下書きのみ） |
+| 計画一覧・比較（`/sukettokun/plans`） | `GET /plans`、`GET /calculation-settings`、`POST /plans`、`POST /plans/{id}/copy`、`POST /plans/{id}/discard` | T_Plans, M_CalculationSettings, M_Locations | T_Plans（作成・破棄）。コピー時は T_PlanAssignments, T_PlanAssignmentWorkers / T_PlanKpis / T_PlanViolations も複製 |
+| 計画ボード（`/sukettokun/plans/{id}/board`） | `GET /plans/{id}/board`、`POST …/solve`、`GET /solver-runs/{id}/events`、`POST …/assignments/validate`、`PATCH …/assignments`、`POST …/approve`、`POST …/copy` | T_Plans, T_PlanAssignments, T_PlanAssignmentWorkers, T_Tasks, M_ProductProcesses, M_ProductProcessResources, T_Orders, M_Product, M_Resources, M_ResourceGroups, M_Calendars・M_CalendarExceptions, M_ProductSwitchTimes・M_ProductSwitchRules, M_CalculationSettings, T_PlanKpis, T_PlanViolations, T_SolverRunResult | T_SolverRunResult（計算依頼）、T_PlanAssignments, T_PlanAssignmentWorkers・T_PlanKpis・T_PlanViolations（計算結果・手動編集）、T_Plans（承認・置換）、T_Orders.Status（承認時 OPEN→PLANNED） |
+| 計画比較（`/sukettokun/plans/compare?a=&b=`） | `GET /plans/compare`、`POST …/approve`、`POST …/discard` | T_Plans, T_PlanKpis, T_PlanAssignments, T_PlanAssignmentWorkers, T_Tasks, T_Orders, M_Resources | T_Plans（承認・破棄） |
+| オーダー（`/sukettokun/orders`） | `GET /orders`、`GET /products`、`GET /resources`、`GET /resource-groups`、`GET /orders/{id}/tasks`、`GET /orders/{id}/dependencies`、`POST /orders/{id}/generate-tasks`、`POST /tasks`、`PATCH /tasks/{id}`、`DELETE /tasks/{id}`、`GET /worker-roles` | T_Orders, M_Product, T_Tasks, M_Resources, M_ResourceGroups, M_ProductProcesses, M_ProductProcessResources（作業条件の組み立て） | T_Tasks（工程からの生成・手動追加・編集・削除・役割変更・人数変更）、T_PlanViolations・T_PlanKpis（手動タスク削除・必要人数変更時の下書きのみ） |
 | 実績登録（`/sukettokun/dispatch`） | `GET /dispatch?locationId=&date=&resourceGroupId=`、`GET /resource-groups` | T_Plans（MASTER / SUPERSEDED）, T_PlanAssignments, T_Tasks, T_Orders, M_Product, M_Resources, M_ResourceGroups | なし（参照のみ） |
 | リソース（`/sukettokun/resources`） | `/resources`、`/resource-groups` の CRUD、`GET /calendars` | M_Resources, M_ResourceGroups, M_Calendars。削除前に工程設備候補・既存割付などを確認 | M_Resources, M_ResourceGroups |
 | 作業者（`/sukettokun/workers`） | `/workers`、`/worker-calendars`、`/worker-calendar-exceptions`、`/worker-skill-maps`、`GET /workers/{id}/working-time` | M_Workers, M_Locations, M_Product, M_ProductProcesses, M_WorkerCalendars, M_WorkerCalendarExceptions, M_WorkerSkillMap | 本人情報・通常勤務・例外休日・担当可否と日上限を保存 |

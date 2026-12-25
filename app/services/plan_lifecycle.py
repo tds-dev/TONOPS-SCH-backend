@@ -23,6 +23,7 @@ from app.models.transactions import (
     Plan,
     PlanAssignment,
     PlanKpi,
+    PlanOrderRemark,
     PlanViolation,
     RUN_STATUS_RUNNING,
     SolverRun,
@@ -148,7 +149,7 @@ def copy_plan(db: Session, plan: Plan, user: str, name: str | None = None) -> Pl
     flush_named_plan(db, new)
     for a in db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == plan.PlanID)):
         db.add(PlanAssignment(
-            PlanID=new.PlanID, TaskID=a.TaskID, ResourceID=a.ResourceID, WorkerID=a.WorkerID,
+            PlanID=new.PlanID, TaskID=a.TaskID, ResourceID=a.ResourceID, worker_ids=a.worker_ids,
             StartAt=a.StartAt, EndAt=a.EndAt,
             SetupMinutes=a.SetupMinutes, IsLocked=a.IsLocked, Source=a.Source, CreatedBy=user,
         ))
@@ -160,6 +161,11 @@ def copy_plan(db: Session, plan: Plan, user: str, name: str | None = None) -> Pl
         db.add(PlanViolation(
             PlanID=new.PlanID, TaskID=v.TaskID, Severity=v.Severity,
             Penalty=v.Penalty, Message=v.Message, CreatedBy=user,
+        ))
+    # 計画ボードのオーダー別備考も複製先へ引き継ぐ。
+    for r in db.scalars(select(PlanOrderRemark).where(PlanOrderRemark.PlanID == plan.PlanID)):
+        db.add(PlanOrderRemark(
+            PlanID=new.PlanID, OrderID=r.OrderID, Remarks=r.Remarks, CreatedBy=user,
         ))
     db.commit()
     db.refresh(new)

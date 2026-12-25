@@ -93,13 +93,15 @@ def write_results(
         }
         if isinstance(problem, DayProblem):
             row.update(
-                WorkerID=a.worker_id, StartAt=problem.day_to_start_dt(a.start),
+                StartAt=problem.day_to_start_dt(a.start),
                 EndAt=problem.day_to_end_dt(a.end), SetupMinutes=0,
             )
         else:
             row.update(StartAt=problem.to_dt(a.start), EndAt=problem.to_dt(a.end), SetupMinutes=a.setup)
-        db.add(PlanAssignment(**row, CreatedBy=user))
-        saved_rows.append(row)
+        if isinstance(problem, DayProblem) and not a.worker_ids:
+            raise ValueError(f"タスク {a.task_id} の日単位割付には担当者が必要です")
+        db.add(PlanAssignment(**row, worker_ids=a.worker_ids, CreatedBy=user))
+        saved_rows.append({**row, "WorkerIDs": list(a.worker_ids)})
 
     if isinstance(problem, DayProblem):
         kpis, violations = write_day_evaluation(db, plan, problem, assignments, user, recalculated=True)
@@ -130,7 +132,7 @@ def day_assignments_from_rows(problem: DayProblem, rows: Iterable[PlanAssignment
         end = problem.end_dt_to_day_idx(row.EndAt)
         if start is not None and end is not None:
             assignments.append(SAssignment(
-                row.TaskID, row.ResourceID, start, end, 0, bool(row.IsLocked), worker_id=row.WorkerID,
+                row.TaskID, row.ResourceID, start, end, 0, bool(row.IsLocked), worker_ids=row.worker_ids,
             ))
     return assignments
 

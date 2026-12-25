@@ -89,6 +89,7 @@ def validate_product_process_write(db: Session, original: ProductProcess | None,
     if product is None or product.DeleteFlag:
         raise HTTPException(422, "有効な製品を指定してください。")
     validate_worker_role(db, product.LocationID, values.get("DefaultWorkerRoleID"))
+    _integer(_value(original, values, "DefaultWorkerCount", 1), "デフォルト担当者数", 1)
     # 工程区分が指定された場合は、製品と同じ拠点の有効な工程区分であることを確認する。
     process_group_id = _value(original, values, "ProcessGroupID")
     if process_group_id is not None:

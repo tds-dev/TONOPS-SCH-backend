@@ -58,9 +58,10 @@ def compare_plans(db: Session, a_id: int, b_id: int) -> dict:
         rows = db.scalars(select(PlanAssignment).where(PlanAssignment.PlanID == pid)).all()
         return {
             a.TaskID: Slot(
-                (a.WorkerID if worker_mode else (a.ResourceID if a.ResourceID is not None else a.WorkerID)),
+                (a.worker_ids[0] if a.worker_ids else None) if worker_mode else a.ResourceID,
                 a.StartAt,
                 a.EndAt,
+                a.worker_ids if worker_mode else (),
             )
             for a in rows
         }
@@ -77,8 +78,7 @@ def compare_plans(db: Session, a_id: int, b_id: int) -> dict:
         if s is None:
             return None
         if worker_mode:
-            w = workers.get(s.resource_id) if s.resource_id is not None else None
-            name = w.WorkerName if w else (str(s.resource_id) if s.resource_id is not None else "—")
+            name = "、".join(workers[wid].WorkerName if wid in workers else f"#{wid}" for wid in s.worker_ids) or "—"
             return {"resourceId": s.resource_id, "resourceName": name,
                     "start": as_jst(s.start).strftime("%m/%d"),
                     "end": as_jst(s.end - timedelta(seconds=1)).strftime("%m/%d") if s.end > s.start else as_jst(s.end).strftime("%m/%d")}

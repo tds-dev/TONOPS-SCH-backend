@@ -12,8 +12,8 @@ class SAssignment:
     end: int
     setup: int = 0  # `start` の直前に置く順序依存の段取り時間
     locked: bool = False
-    # 日単位計算で割り当てた作業者ID。分単位計算ではNone。
-    worker_id: int | None = None
+    # 同じ日時・設備を共有する全担当者。分単位の設備割付では空。
+    worker_ids: tuple[int, ...] = ()
 
 
 @dataclass

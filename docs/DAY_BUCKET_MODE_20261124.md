@@ -4,17 +4,23 @@
 
 ---
 
-## 1. DB構成の変更（2026-11-24時点）
+## 1. DB構成の変更
 
 | テーブル | 変更種別 | 内容 |
 | --- | --- | --- |
 | `M_ProcessGroups` | 新規テーブル | 工程区分マスタ（`ProcessGroupID`, `LocationID`, `ProcessGroupName`, `SortOrder`, 監査列, `DeleteFlag`）。拠点内で区分名重複不可。 |
 | `M_CalculationSettings` | 既定値変更 | `TimeUnit` の既定値を `'MINUTE'` から `'DAY'` へ変更。 |
 | `M_Product` | カラム追加 | `ExcludeFromDailyCap`（`BIT NOT NULL DEFAULT 0`）。部品分譲など1日作業台数上限から除外する製品を指定。 |
-| `M_ProductProcesses` | カラム追加 | `ProcessGroupID`（FK `M_ProcessGroups`）、`StandardOffsetDaysBefore` / `StandardOffsetDaysAfter`（出荷前・出荷後の作業日目安）、`DurationDays`（所要稼働日数、既定1）、`MinLagDays`（最小稼働日間隔、既定0）、`MaxLagDays`（最大稼働日間隔）。作業時間合計0分の登録を許可。 |
+| `M_ProductProcesses` | カラム追加 | `DefaultWorkerCount`（デフォルト担当者数、1以上の整数、既定1）、`ProcessGroupID`（FK `M_ProcessGroups`）、`StandardOffsetDaysBefore` / `StandardOffsetDaysAfter`（出荷前・出荷後の作業日目安）、`DurationDays`（所要稼働日数、既定1）、`MinLagDays`（最小稼働日間隔、既定0）、`MaxLagDays`（最大稼働日間隔）。作業時間合計0分の登録を許可。 |
 | `M_Workers` | カラム追加 | `MaxDailyQuantity`（`NUMERIC(18,3) NULL`）。作業者の1日作業台数上限（NULLは上限なし）。 |
 | `T_Orders` | 制約撤廃 | `UQ_T_Orders_LocationID_WBSNumber` 一意制約および保存時のWBS重複チェックを撤廃。同一WBS番号を小分け単位の複数オーダーとして登録可能。 |
-| `T_PlanAssignments` | 制約変更 | `ResourceID`・`WorkerID` をともにNULL許可とし、`CK_T_PlanAssignments_ResourceOrWorker`（どちらか一方以上必須）を追加。分モードは `ResourceID`、日モードは `WorkerID` を使用。 |
+| `T_Tasks` | カラム追加 | `RequiredWorkerCount`（必要担当者数、1以上の整数）。工程から作成時にコピーし、以後はオーダー画面でタスクごとに変更できる。手動追加の初期値は1。 |
+| `T_PlanAssignments` | 列の移行 | 日程・設備・固定状態を割付ごとに保持。旧 `WorkerID` は担当者テーブルへ移行。 |
+| `T_PlanAssignmentWorkers` | 新規テーブル | `PlanAssignmentWorkerID` が主キー。`AssignmentID` と `WorkerID` の組み合わせは重複不可。割付の削除時に関連する担当者行も削除する。 |
+
+### 既存DBの移行
+
+既存DBはバックアップを取り、アプリと計算ワーカーの停止中に [add_plan_assignment_workers_sqlserver.sql](../DataBase/query/add_plan_assignment_workers_sqlserver.sql) を適用してから新しい版を起動する。既存の工程とタスクの人数を1で初期化し、旧担当者の移行を確認後に旧列を削除する。新規構築は更新済みの作成SQLを使用する。
 
 ---
 
@@ -29,7 +35,9 @@
   - 日別上限の登録がある日は後続工程も対象とし、同一オーダー・同一工程区分で同日に複数工程を行っても、担当作業者ごと・使用設備ごとに数量を1回だけ計上する。区分未設定の工程は個別に数える。
   - `M_Product.ExcludeFromDailyCap = 1`（部品分譲など）は上限カウント対象外とする。
 - **同一工程区分の同一作業者制約・オーダー作業者指定**：
-  - 同一オーダー内で同じ `ProcessGroupID` に属する工程は同一作業者へ割り当てる。
+  - 同一オーダー内で同じ `ProcessGroupID` に属する工程は最低1人を共通担当者とし、追加担当者は工程ごとに選ぶ。固定済みの割付は全員を維持する。
+  - 各担当者のスキル・勤務・設備条件などを満たす範囲で必要人数まで選ぶ。0人なら未割付、1人以上なら人数不足でも割付できる。不足1人あたりの評価重みは既定1,000。計算・手動保存の評価で `WORKER_SHORTAGE`（SOFT）に必要人数・割付人数・不足人数を表示する。
+  - 計上対象の日は各担当者にオーダー数量をそれぞれ計上し、設備は人数にかかわらず1回計上する。例として、数量5台を2人で担当すると作業者は各5台、設備は5台となる。
   - `T_OrderWorkers` に指定作業者がいる場合、スキルマップ（`CanExecute = 1`）と重なる工程区分はその指定作業者へ候補を絞り込む。
 - **工程間の稼働日間隔**：同一オーダーの隣接工程で `MinLagDays` / `MaxLagDays` を守る。
 - **2026-11-27追加・設備候補**：`M_ProductProcessGroupResources`に製品×工程区分で登録する。同じオーダー・工程区分の設備を統一し、未登録の区分は設備不要とする。設定画面・既存DBの移行は[製品×工程区分の設備候補](PROCESS_GROUP_RESOURCES.md)を参照。
@@ -39,7 +47,7 @@
   - 出荷前工程は出荷基準日の1稼働日前までに完了する。目安が0でも期限は変わらない。HARDでは期限を超える新規配置を禁止し、SOFTではオーダーごとの最大超過日数を減点する。
   - 出荷後工程は出荷翌稼働日とオーダーの着手可能日のうち遅い方から配置できる。例として、金曜出荷で土日が休日なら、出荷後2は火曜が目安で月曜まで前倒しできる。
   - 出荷後工程も未割付・目安からのずれ・工程間隔・担当者や設備の制約を適用する。出荷遅延の違反・KPI・一覧の遅延表示からは除外する。
-- **割付の保存形式**：日モードの割付は `ResourceID = 選択設備ID（設備不要ならNULL）`、`WorkerID = 担当作業者ID`、`StartAt = 開始稼働日 00:00:00`、`EndAt = 終了稼働日の翌日 00:00:00`、`SetupMinutes = 0` で保存する。
+- **割付の保存形式**：日モードの割付は `ResourceID = 選択設備ID（設備不要ならNULL）`、`StartAt = 開始稼働日 00:00:00`、`EndAt = 終了稼働日の翌日 00:00:00`、`SetupMinutes = 0` で保存する。
 
 ---
 
@@ -51,7 +59,7 @@
   - `plan.timeUnit` を返却する。
   - `TimeUnit = 'DAY'` のときは、作業者行・作業者イベント・作業者不在日に加え、Excel風オーダー一覧と作業者別・日別台数サマリを含む `dailyView` を返却する。
 - **手動編集API（`POST .../assignments/validate`、`PATCH .../assignments`）**：
-  - `AssignmentChange` に `workerId` を追加。日モードでは作業日・担当作業者・固定・割付解除・未割付配置を検証・保存する。
+  - `AssignmentChange.workerIds` に担当者全員のIDを指定する。旧 `workerId` も単独で指定可能。日モードでは作業日・担当作業者・固定・割付解除・未割付配置を検証・保存する。
 - **割付一覧API（`GET /api/v1/plans/{planId}/assignments`）**：
   - `Resource`・`Worker` と外部結合し、`workerId` / `workerName` も返却する。
 - **計画比較API（`GET /api/v1/plans/compare`）**：

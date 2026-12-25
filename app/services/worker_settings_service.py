@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from app.engine.solve import refresh_day_plan_evaluation
 from app.models.masters import (
-    CalculationSetting,
     Calendar,
     Location,
     ProcessGroup,
@@ -22,9 +21,9 @@ from app.models.masters import (
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
-from app.models.transactions import Plan, RUN_STATUS_RUNNING, SolverRun
+from app.models.transactions import Plan
 from app.services.calendar_service import _validate_work_times, calendar_specs
-from app.services.plan_validation import lock_plan_location
+from app.services.plan_validation import affected_day_draft_plans, lock_plan_location
 from app.services.product_validation import _value
 from app.services.worker_service import _locked_worker, validate_max_daily_quantity
 from app.services.worktime import (
@@ -301,24 +300,6 @@ def filter_worker_process_group_skill_maps(statement: Any, _request: Request) ->
     )
 
 
-# 作業負荷除外の変更対象となる日単位の下書き計画を抽出し、計算中の競合を防ぐ。
-def _affected_day_draft_plans(db: Session, location_id: int) -> list[Plan]:
-    matching_plans = select(Plan).join(
-        CalculationSetting,
-        CalculationSetting.CalculationSettingID == Plan.CalculationSettingID,
-    ).where(
-        Plan.LocationID == location_id,
-        Plan.Status == "DRAFT",
-        CalculationSetting.TimeUnit == "DAY",
-    )
-    if db.scalar(select(SolverRun.RunID).where(
-        SolverRun.PlanID.in_(matching_plans.with_only_columns(Plan.PlanID)),
-        SolverRun.Status == RUN_STATUS_RUNNING,
-    ).limit(1)) is not None:
-        raise HTTPException(409, "計画を計算中です。計算が終わってから保存してください。")
-    return list(db.scalars(matching_plans.order_by(Plan.PlanID)))
-
-
 # 日単位拠点のロックを先に取得したうえで、対象作業者と日単位モードを検証する。
 def _lock_day_worker_for_cap(db: Session, worker_id: int | None) -> tuple[Worker, Location]:
     worker = db.get(Worker, worker_id) if worker_id is not None else None
@@ -366,7 +347,7 @@ def save_worker_exclude_process_group_daily_cap(
     if not isinstance(apply_on_exc, bool):
         raise HTTPException(422, "例外日適用フラグは真偽値で指定してください。")
     _optional_text(original, values, "Remarks", "備考", 500)
-    plans = _affected_day_draft_plans(db, location.LocationID)
+    plans = affected_day_draft_plans(db, location.LocationID)
     if original is None:
         row = WorkerExcludeProcessGroupDailyCap(**values, CreatedBy=user)
         db.add(row)
@@ -391,7 +372,7 @@ def delete_worker_exclude_process_group_daily_cap(
     if worker is not None:
         location = lock_plan_location(db, worker.LocationID)
         if location is not None and not location.DeleteFlag and location.LocationTimeUnit == "DAY":
-            plans = _affected_day_draft_plans(db, location.LocationID)
+            plans = affected_day_draft_plans(db, location.LocationID)
     db.delete(original)
     db.flush()
     for plan in plans:

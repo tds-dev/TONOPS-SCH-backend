@@ -6,11 +6,11 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models.masters import Location
-from app.models.transactions import Plan
+from app.models.masters import CalculationSetting, Location
+from app.models.transactions import Plan, PlanAssignment, RUN_STATUS_RUNNING, SolverRun
 
 
-# 日別上限の更新と計画操作が競合しないよう、拠点ごとに処理を直列化する。
+# 人数・日別上限の更新と計画操作が競合しないよう、拠点ごとに処理を直列化する。
 def lock_plan_location(db: Session, location_id: int) -> Location | None:
     if db.get_bind().dialect.name == "sqlite":
         # SQLiteでは行ロックの代わりに書き込みトランザクションを先に取得する。
@@ -20,6 +20,29 @@ def lock_plan_location(db: Session, location_id: int) -> Location | None:
     return db.scalar(select(Location).where(Location.LocationID == location_id).with_hint(
         Location, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql",
     ).execution_options(populate_existing=True))
+
+
+# 拠点のロック後に再評価対象となる日単位の下書き計画を抽出し、計算中の競合を防ぐ。
+def affected_day_draft_plans(db: Session, location_id: int, *, task_id: int | None = None) -> list[Plan]:
+    matching_plans = select(Plan).join(
+        CalculationSetting,
+        CalculationSetting.CalculationSettingID == Plan.CalculationSettingID,
+    ).where(
+        Plan.LocationID == location_id,
+        Plan.Status == "DRAFT",
+        CalculationSetting.TimeUnit == "DAY",
+    )
+    if db.scalar(select(SolverRun.RunID).where(
+        SolverRun.PlanID.in_(matching_plans.with_only_columns(Plan.PlanID)),
+        SolverRun.Status == RUN_STATUS_RUNNING,
+    ).limit(1)) is not None:
+        raise HTTPException(409, "計画を計算中です。計算が終わってから保存してください。")
+    # 計算中にはまだ割付行がない場合もあるため、競合確認が終わってから対象タスクで絞る。
+    if task_id is not None:
+        matching_plans = matching_plans.where(Plan.PlanID.in_(
+            select(PlanAssignment.PlanID).where(PlanAssignment.TaskID == task_id)
+        ))
+    return list(db.scalars(matching_plans.order_by(Plan.PlanID)))
 
 
 # 計画名の保存列に合わせた最大文字数。

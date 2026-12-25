@@ -955,8 +955,8 @@ SET @IdentityTable = NULL;
 INSERT INTO [T_OrderWorkers] ([OrderID], [WorkerID]) VALUES (160, 7), (160, 8), (161, 8), (161, 9), (162, 9);
 
 -- T_Tasks: センシング985件＋パン工場21件（全オーダーの製品工程から一括生成）
-INSERT INTO [T_Tasks] ([OrderID], [ProductProcessID], [RequiredWorkerRoleID], [TaskName], [Sequence], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy])
-SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID, pp.ProcessName, pp.SequenceNumber,
+INSERT INTO [T_Tasks] ([OrderID], [ProductProcessID], [RequiredWorkerRoleID], [RequiredWorkerCount], [TaskName], [Sequence], [CreatedAt], [CreatedBy], [UpdatedAt], [UpdatedBy])
+SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID, pp.DefaultWorkerCount, pp.ProcessName, pp.SequenceNumber,
        CASE WHEN o.LocationID = 1 THEN '2026-11-29T00:00:00.0000000' ELSE '2026-11-15T15:12:37.0000000' END, N'seed', NULL, NULL
 FROM [T_Orders] o
 JOIN [M_ProductProcesses] pp ON pp.ProductID = o.ProductID
@@ -996,9 +996,9 @@ INSERT INTO @CompareSlots (PlanID, TaskNo, ResourceSortOrder, StartMinute, Setup
     WHERE o.LocationID = @BreadLocationID
 )
 INSERT INTO [T_PlanAssignments]
-    ([PlanID], [TaskID], [ResourceID], [WorkerID], [StartAt], [EndAt], [SetupMinutes],
+    ([PlanID], [TaskID], [ResourceID], [StartAt], [EndAt], [SetupMinutes],
      [IsLocked], [Source], [CreatedAt], [CreatedBy])
-SELECT s.PlanID, bt.TaskID, r.ResourceID, 6 + pr.SequenceNumber,
+SELECT s.PlanID, bt.TaskID, r.ResourceID,
        DATEADD(minute, s.StartMinute, p.StartAt),
        DATEADD(minute, s.StartMinute + COALESCE(pr.SetupMinutes, 0) + COALESCE(pr.FixedMinutes, 0)
            + CAST(CEILING(o.Quantity * pr.ProcessingMinutes) AS int), p.StartAt),
@@ -1009,6 +1009,15 @@ JOIN BreadTasks bt ON bt.TaskNo = s.TaskNo
 JOIN [T_Orders] o ON o.OrderID = bt.OrderID
 JOIN [M_ProductProcesses] pr ON pr.ProductProcessID = bt.ProductProcessID
 JOIN [M_Resources] r ON r.LocationID = p.LocationID AND r.SortOrder = s.ResourceSortOrder;
+
+-- 既存デモの担当者を、計画別の割付IDに紐づける。
+INSERT INTO [T_PlanAssignmentWorkers] (AssignmentID, WorkerID)
+SELECT a.AssignmentID, 6 + pr.SequenceNumber
+FROM [T_PlanAssignments] a
+JOIN [T_Tasks] t ON t.TaskID = a.TaskID
+JOIN [M_ProductProcesses] pr ON pr.ProductProcessID = t.ProductProcessID
+JOIN [T_Plans] p ON p.PlanID = a.PlanID
+WHERE p.LocationID = @BreadLocationID AND EXISTS (SELECT 1 FROM @CompareSlots s WHERE s.PlanID = a.PlanID);
 
 -- パン工場計画の評価値（同じ拠点のタスク数だけを対象に集計する）
 ;WITH OrderFinishes AS (
@@ -1234,12 +1243,12 @@ WHERE NOT EXISTS (
     WHERE o.LocationID = @MiLocationID AND o.WBSNumber = src.WBSNumber
 );
 
--- 工程の初期役割をタスク作成時に一度だけコピーする。
+-- 工程の初期役割と担当者数をタスク作成時に一度だけコピーする。
 INSERT INTO T_Tasks (
-    OrderID, ProductProcessID, RequiredWorkerRoleID,
+    OrderID, ProductProcessID, RequiredWorkerRoleID, RequiredWorkerCount,
     TaskName, [Sequence], CreatedAt, CreatedBy
 )
-SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID,
+SELECT o.OrderID, pp.ProductProcessID, pp.DefaultWorkerRoleID, pp.DefaultWorkerCount,
        pp.ProcessName, pp.SequenceNumber, @MiCreatedAt, N'seed'
 FROM @MiNewOrders AS o
 JOIN M_ProductProcesses AS pp ON pp.ProductID = o.ProductID

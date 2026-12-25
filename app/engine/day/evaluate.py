@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from app.core.timeutil import weekday_number
 from app.engine.common.constants import DAY_NAMES
 from app.engine.common.result import SAssignment, Violation
-from app.engine.day.problem import DayProblem, GroupKey, fmt_qty, minimum_daily_limit
+from app.engine.day.problem import DayProblem, DayTask, GroupKey, fmt_qty, minimum_daily_limit
 
 
 @dataclass
@@ -43,7 +43,6 @@ def collect_daily_loads(problem: DayProblem, assignments: list[SAssignment]) -> 
         order = problem.orders.get(task.order_id)
         if order is None or order.quantity_scaled <= 0:
             continue
-        worker = problem.workers.get(a.worker_id)
         resource = problem.resources.get(a.resource_id) if task.requires_resource else None
         for day in range(max(0, a.start), min(problem.num_days, a.end + 1)):
             # 同時作業台数の制限は日上限の除外製品にも適用する。
@@ -53,7 +52,11 @@ def collect_daily_loads(problem: DayProblem, assignments: list[SAssignment]) -> 
             if order.exclude_from_daily_cap or task.exclude_from_daily_cap:
                 continue
 
-            if worker and (task.counts_for_daily_cap or day in worker.daily_quantity_exceptions):
+            # 共同作業では全員に同じ台数を計上し、設備はループの外で一度だけ数える。
+            for wid in a.worker_ids:
+                worker = problem.workers.get(wid)
+                if not worker or not (task.counts_for_daily_cap or day in worker.daily_quantity_exceptions):
+                    continue
                 worker_key = (worker.id, day)
                 worker_group = (worker.id, day, task.group_key)
                 if worker_group not in loads.worker_groups:
@@ -104,7 +107,40 @@ def shipment_delays(problem: DayProblem, assignments: list[SAssignment]) -> dict
     return delays
 
 
-# 日次割付と計算条件を照合し、必須違反（HARD）と納期遅れ（HARDまたはSOFT）を返す。
+def _check_workers(problem: DayProblem, task: DayTask, a: SAssignment, out: list[Violation]) -> None:
+    """担当者ごとの条件を検証する。設備や日程自体の違反はタスクごとに一度だけ判定する。"""
+    res = problem.resources.get(a.resource_id) if a.resource_id in task.eligible_resource_ids else None
+    for wid in a.worker_ids:
+        worker = problem.workers.get(wid)
+        wname = worker.name if worker else f"作業者 {wid}"
+        if wid not in task.eligible_worker_ids:
+            out.append(Violation(
+                "HARD", "NOT_ELIGIBLE", f"{task.name} は {wname} が担当できない工程です", task_id=task.id
+            ))
+        if res and res.allowed_worker_ids is not None and wid not in res.allowed_worker_ids:
+            out.append(Violation(
+                "HARD", "RESOURCE_WORKER_MISMATCH",
+                f"{task.name} の担当作業者 {wname} は {res.name} の担当作業者に含まれていません", task_id=task.id,
+            ))
+        if worker is None or a.start < 0 or a.end >= problem.num_days:
+            continue
+        absent = next((d for d in range(a.start, a.end + 1) if d not in worker.available_days), None)
+        if absent is not None:
+            out.append(Violation(
+                "HARD", "OUTSIDE_CALENDAR",
+                f"{task.name} の配置日（{problem.fmt_day(absent)}）は {wname} の不在日・非稼働日です", task_id=task.id,
+            ))
+        if task.max_holidays_after is not None:
+            holidays = problem.worker_holidays_after(wid, a.end)
+            if holidays is not None and holidays > task.max_holidays_after:
+                out.append(Violation(
+                    "HARD", "MAX_HOLIDAYS_AFTER",
+                    f"連休前制限: {task.name} は終了後の連休が{task.max_holidays_after}日以内の日のみ配置可能です"
+                    f"（{problem.fmt_day(a.end)}の直後は{wname}の休みが{holidays}日間）", task_id=task.id,
+                ))
+
+
+# 自動計算・手動配置で共通の必須違反と担当者数不足などの推奨違反を返す。
 def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> list[Violation]:
     out: list[Violation] = []
     by_task = {a.task_id: a for a in assignments}
@@ -120,18 +156,22 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
     # タスク単体の基本条件（作業者・スキル・稼働日・着手可能日・曜日制限）
     for a in assignments:
         task = tasks.get(a.task_id)
-        if task is None or a.locked:
+        if task is None:
             continue
-        if a.worker_id is None:
+        count = len(a.worker_ids)
+        if not count:
             out.append(Violation("HARD", "NO_WORKER", f"{task.name} に作業者が割り当てられていません", task_id=task.id))
             continue
-        worker = problem.workers.get(a.worker_id)
-        wname = worker.name if worker else f"作業者 {a.worker_id}"
-
-        if a.worker_id not in task.eligible_worker_ids:
+        shortage = task.required_worker_count - count
+        if shortage > 0:
             out.append(Violation(
-                "HARD", "NOT_ELIGIBLE", f"{task.name} は {wname} が担当できない工程です", task_id=task.id
+                "SOFT", "WORKER_SHORTAGE",
+                f"担当者数不足：{task.name}（必要{task.required_worker_count}人、割付{count}人、{shortage}人不足）",
+                task_id=task.id,
             ))
+        if a.locked:
+            continue
+        _check_workers(problem, task, a, out)
         # 工程にリソース候補が登録されている場合は必須割付・候補内・同時作業台数上限を確認する。
         if task.requires_resource:
             if a.resource_id is None:
@@ -153,16 +193,6 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                         "HARD", "RESOURCE_CAPACITY_EXCEEDED",
                         f"{task.name} の数量（{fmt_qty(order_qty)}台）が {res.name} の最大同時作業数"
                         f"（{fmt_qty(res.capacity_qty)}台）を超過しています",
-                        task_id=task.id,
-                    ))
-                if (
-                    res is not None
-                    and res.allowed_worker_ids is not None
-                    and a.worker_id not in res.allowed_worker_ids
-                ):
-                    out.append(Violation(
-                        "HARD", "RESOURCE_WORKER_MISMATCH",
-                        f"{task.name} の担当作業者 {wname} は {res.name} の担当作業者に含まれていません",
                         task_id=task.id,
                     ))
         elif a.resource_id is not None:
@@ -188,14 +218,6 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                 task_id=task.id,
             ))
         else:
-            if worker is not None:
-                absent_days = [d for d in range(a.start, a.end + 1) if d not in worker.available_days]
-                if absent_days:
-                    out.append(Violation(
-                        "HARD", "OUTSIDE_CALENDAR",
-                        f"{task.name} の配置日（{problem.fmt_day(absent_days[0])}）は {wname} の不在日・非稼働日です",
-                        task_id=task.id,
-                    ))
             if task.allowed_weekdays is not None:
                 allowed_set = set(task.allowed_weekdays)
                 bad_days = [
@@ -209,40 +231,23 @@ def check_day_schedule(problem: DayProblem, assignments: list[SAssignment]) -> l
                         f"工程の曜日制限: {task.name} は {allowed_label} のみ実行可能です（{problem.fmt_day(bad_days[0])}）",
                         task_id=task.id,
                     ))
-            # 工程終了直後の連休日数（拠点休日＋担当作業者の休み）が上限を超える配置を違反として検出する。
-            if task.max_holidays_after is not None:
-                holidays = problem.worker_holidays_after(a.worker_id, a.end)
-                if holidays is not None and holidays > task.max_holidays_after:
-                    out.append(Violation(
-                        "HARD", "MAX_HOLIDAYS_AFTER",
-                        f"連休前制限: {task.name} は終了後の連休が{task.max_holidays_after}日以内の日のみ配置可能です"
-                        f"（{problem.fmt_day(a.end)}の直後は{wname}の休みが{holidays}日間）",
-                        task_id=task.id,
-                    ))
 
-    # 同一オーダー×同一工程区分の同一作業者チェック
-    group_workers: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    # 各工程で追加担当者が異なっても、全工程を通じて1人以上共通ならよい。
+    group_workers: dict[tuple[int, int], list[SAssignment]] = defaultdict(list)
     for a in assignments:
         task = tasks.get(a.task_id)
-        if task is None or task.process_group_id is None or a.worker_id is None:
-            continue
-        group_workers[(task.order_id, task.process_group_id)].append((task.id, a.worker_id))
+        if task is not None and task.process_group_id is not None and a.worker_ids:
+            group_workers[(task.order_id, task.process_group_id)].append(a)
     for (order_id, _pg_id), entries in group_workers.items():
-        distinct = {wid for _, wid in entries}
-        if len(distinct) > 1:
-            order = problem.orders.get(order_id)
-            label = order.display_label() if order else f"オーダー {order_id}"
-            names = "・".join(
-                problem.workers[wid].name if wid in problem.workers else str(wid)
-                for wid in sorted(distinct)
-            )
-            # 2番目以降のタスクに紐付けて課題一覧から修正箇所を分かりやすくする。
-            for tid, _ in entries[1:]:
-                out.append(Violation(
-                    "HARD", "SAME_WORKER_GROUP",
-                    f"{label} の同一工程区分に複数作業者（{names}）が割り当てられています",
-                    task_id=tid,
-                ))
+        if set.intersection(*(set(a.worker_ids) for a in entries)):
+            continue
+        order = problem.orders.get(order_id)
+        label = order.display_label() if order else f"オーダー {order_id}"
+        for entry in entries[1:]:
+            out.append(Violation(
+                "HARD", "SAME_WORKER_GROUP", f"{label} の同一工程区分に共通の担当作業者がいません",
+                task_id=entry.task_id,
+            ))
 
     # 手動変更・固定済みの割付も、同一オーダー×工程区分で設備が揃っているか確認する。
     group_resources: dict[tuple[int, int], list[SAssignment]] = defaultdict(list)

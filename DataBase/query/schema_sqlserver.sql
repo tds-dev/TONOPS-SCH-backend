@@ -1,4 +1,4 @@
--- 2026-12-24: 日単位計算向けに作業者×工程区分の作業負荷除外マスタ（M_WorkerExcludeProcessGroupDailyCap）を追加し、T_Orders.WBSNumberをNULL許可へ変更。
+-- 2026-12-24: 作業者×工程区分の作業負荷除外マスタ（M_WorkerExcludeProcessGroupDailyCap）と計画×オーダー備考テーブル（T_PlanOrderRemarks）を追加し、T_Orders.WBSNumberをNULL許可へ変更。
 -- 2026-12-21: M_ProductProcessesにExcludeFromDailyCap（既定0）を追加。M_Resources.CapacityをMaxConcurrency、M_Workers・M_WorkerDailyQuantityExceptionsのMaxDailyQuantityをDailyCapacityQuantityへ改名。
 -- 2026-12-17: 拠点別の役割マスタと、作業者・製品工程・タスクの任意の役割を追加。
 -- 2026-12-14: M_CalendarExceptions・M_WorkerCalendarExceptionsに例外稼働日・休日を区別するIsWorking（0=休日、1=稼働日）を追加。
@@ -312,6 +312,7 @@ CREATE TABLE [M_ProductProcesses] (
 	[ProcessName] NVARCHAR(100) NOT NULL, 
 	[ProcessGroupID] INTEGER NULL, 
 	[DefaultWorkerRoleID] INTEGER NULL,
+	[DefaultWorkerCount] INT NOT NULL CONSTRAINT [DF_M_ProductProcesses_DefaultWorkerCount] DEFAULT (1),
 	-- 作業時間は工程共通。日単位計算では不要のためNULLを許可し、設備候補には複製しない。
 	[SetupMinutes] INTEGER NULL, 
 	[FixedMinutes] INTEGER NULL, 
@@ -337,6 +338,7 @@ CREATE TABLE [M_ProductProcesses] (
 	[CreatedBy] NVARCHAR(254) NULL, 
 	[UpdatedAt] DATETIME2(7) NULL, 
 	[UpdatedBy] NVARCHAR(254) NULL, 
+	CONSTRAINT [CK_M_ProductProcesses_DefaultWorkerCount] CHECK (DefaultWorkerCount >= 1),
 	CONSTRAINT [PK_M_ProductProcesses] PRIMARY KEY ([ProductProcessID]), 
 	CONSTRAINT [UQ_M_ProductProcesses_ProductID_SequenceNumber] UNIQUE ([ProductID], [SequenceNumber]), 
 	CONSTRAINT [CK_M_ProductProcesses_StandardOffsetDaysBefore] CHECK (StandardOffsetDaysBefore IS NULL OR StandardOffsetDaysBefore >= 0),
@@ -589,12 +591,14 @@ CREATE TABLE [T_Tasks] (
 	[OrderID] INTEGER NOT NULL, 
 	[ProductProcessID] INTEGER NULL, 
 	[RequiredWorkerRoleID] INTEGER NULL,
+	[RequiredWorkerCount] INT NOT NULL CONSTRAINT [DF_T_Tasks_RequiredWorkerCount] DEFAULT (1),
 	[TaskName] NVARCHAR(200) NOT NULL, 
 	[Sequence] INTEGER NOT NULL, 
 	[CreatedAt] DATETIME2(7) NOT NULL, 
 	[CreatedBy] NVARCHAR(254) NULL, 
 	[UpdatedAt] DATETIME2(7) NULL, 
 	[UpdatedBy] NVARCHAR(254) NULL, 
+	CONSTRAINT [CK_T_Tasks_RequiredWorkerCount] CHECK (RequiredWorkerCount >= 1),
 	CONSTRAINT [PK_T_Tasks] PRIMARY KEY ([TaskID]), 
 	CONSTRAINT [FK_T_Tasks_RequiredWorkerRoleID_M_WorkerRoles] FOREIGN KEY([RequiredWorkerRoleID]) REFERENCES [M_WorkerRoles] ([WorkerRoleID]),
 	CONSTRAINT [FK_T_Tasks_OrderID_T_Orders] FOREIGN KEY([OrderID]) REFERENCES [T_Orders] ([OrderID]), 
@@ -646,7 +650,6 @@ CREATE TABLE [T_PlanAssignments] (
 	[PlanID] INTEGER NOT NULL, 
 	[TaskID] INTEGER NOT NULL, 
 	[ResourceID] INTEGER NULL, 
-	[WorkerID] INTEGER NULL, 
 	[StartAt] DATETIME2(7) NOT NULL, 
 	[EndAt] DATETIME2(7) NOT NULL, 
 	[SetupMinutes] INTEGER NOT NULL, 
@@ -659,16 +662,44 @@ CREATE TABLE [T_PlanAssignments] (
 	CONSTRAINT [PK_T_PlanAssignments] PRIMARY KEY ([AssignmentID]), 
 	CONSTRAINT [UQ_T_PlanAssignments_PlanID_TaskID] UNIQUE ([PlanID], [TaskID]), 
 	CONSTRAINT [CK_T_PlanAssignments_EndAfterStart] CHECK (EndAt > StartAt), 
-	CONSTRAINT [CK_T_PlanAssignments_ResourceOrWorker] CHECK (ResourceID IS NOT NULL OR WorkerID IS NOT NULL), 
 	CONSTRAINT [CK_T_PlanAssignments_Source] CHECK (Source IN ('SOLVER','MANUAL','IMPORT')), 
 	CONSTRAINT [FK_T_PlanAssignments_PlanID_T_Plans] FOREIGN KEY([PlanID]) REFERENCES [T_Plans] ([PlanID]) ON DELETE CASCADE, 
 	CONSTRAINT [FK_T_PlanAssignments_TaskID_T_Tasks] FOREIGN KEY([TaskID]) REFERENCES [T_Tasks] ([TaskID]), 
-	CONSTRAINT [FK_T_PlanAssignments_ResourceID_M_Resources] FOREIGN KEY([ResourceID]) REFERENCES [M_Resources] ([ResourceID]), 
-	CONSTRAINT [FK_T_PlanAssignments_WorkerID_M_Workers] FOREIGN KEY([WorkerID]) REFERENCES [M_Workers] ([WorkerID])
+	CONSTRAINT [FK_T_PlanAssignments_ResourceID_M_Resources] FOREIGN KEY([ResourceID]) REFERENCES [M_Resources] ([ResourceID])
+);
+GO
+
+CREATE TABLE [T_PlanAssignmentWorkers] (
+    [PlanAssignmentWorkerID] BIGINT NOT NULL IDENTITY,
+    [AssignmentID] BIGINT NOT NULL,
+    [WorkerID] INTEGER NOT NULL,
+    CONSTRAINT [PK_T_PlanAssignmentWorkers] PRIMARY KEY ([PlanAssignmentWorkerID]),
+    CONSTRAINT [UQ_T_PlanAssignmentWorkers_AssignmentID_WorkerID] UNIQUE ([AssignmentID], [WorkerID]),
+    CONSTRAINT [FK_T_PlanAssignmentWorkers_AssignmentID_T_PlanAssignments]
+        FOREIGN KEY ([AssignmentID]) REFERENCES [T_PlanAssignments] ([AssignmentID]) ON DELETE CASCADE,
+    CONSTRAINT [FK_T_PlanAssignmentWorkers_WorkerID_M_Workers]
+        FOREIGN KEY ([WorkerID]) REFERENCES [M_Workers] ([WorkerID])
 );
 GO
 
 CREATE INDEX [IX_T_PlanAssignments_PlanID_ResourceID_StartAt] ON [T_PlanAssignments] ([PlanID], [ResourceID], [StartAt]);
+GO
+
+-- 計画ボード（Excel風一覧）で計画×オーダーごとに登録する備考を保持する。
+CREATE TABLE [T_PlanOrderRemarks] (
+	[PlanOrderRemarkID] INTEGER NOT NULL IDENTITY, 
+	[PlanID] INTEGER NOT NULL, 
+	[OrderID] INTEGER NOT NULL, 
+	[Remarks] NVARCHAR(500) NULL, 
+	[CreatedAt] DATETIME2(7) NOT NULL, 
+	[CreatedBy] NVARCHAR(254) NULL, 
+	[UpdatedAt] DATETIME2(7) NULL, 
+	[UpdatedBy] NVARCHAR(254) NULL, 
+	CONSTRAINT [PK_T_PlanOrderRemarks] PRIMARY KEY ([PlanOrderRemarkID]), 
+	CONSTRAINT [UQ_T_PlanOrderRemarks_PlanID_OrderID] UNIQUE ([PlanID], [OrderID]), 
+	CONSTRAINT [FK_T_PlanOrderRemarks_PlanID_T_Plans] FOREIGN KEY([PlanID]) REFERENCES [T_Plans] ([PlanID]) ON DELETE CASCADE, 
+	CONSTRAINT [FK_T_PlanOrderRemarks_OrderID_T_Orders] FOREIGN KEY([OrderID]) REFERENCES [T_Orders] ([OrderID])
+);
 GO
 
 CREATE TABLE [T_PlanViolations] (

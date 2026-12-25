@@ -549,7 +549,10 @@ def build_day_problem(
     own = assignments_of(plan.PlanID)
     base = assignments_of(plan.BasePlanID)
     if calculation_inputs is not None:
-        calculation_inputs.record_rows((own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows))
+        # 計算ログから固定・前回の担当者全員を追えるよう、割付と担当者をセットで記録する。
+        previous = [own.get(task.TaskID) or base.get(task.TaskID) for task in task_rows]
+        calculation_inputs.record_rows(previous)
+        calculation_inputs.record_rows(link for row in previous if row is not None for link in row.worker_links)
 
     # ---- 各オーダー×各工程区分で最小SequenceNumber（区分代表）と、上限対象内の最小SequenceNumber（通常日の計上対象）を特定する
     first_seq_by_order_group: dict[tuple[int, int], int] = {}
@@ -692,6 +695,7 @@ def build_day_problem(
             standard_day_idx=std_day_idx,
             duration_days=dur_days,
             eligible_worker_ids=candidates,
+            required_worker_count=t.RequiredWorkerCount,
             priority_worker_ids=prio_ids,
             requires_resource=requires_res,
             eligible_resource_ids=list(process_resources.get(pp.ProductProcessID, [])) if pp is not None else [],
@@ -703,12 +707,12 @@ def build_day_problem(
 
         # 前回割付（作業者が割り当てられているもの）からロック／ヒントを復元する。
         prev = own.get(t.TaskID) or base.get(t.TaskID)
-        if prev is not None and prev.WorkerID is not None:
+        if prev is not None and prev.worker_ids:
             s_idx = date_to_ext.get(prev.StartAt.date())
             end_d = (prev.EndAt - timedelta(seconds=1)).date() if prev.EndAt.time() == time(0, 0) else prev.EndAt.date()
             e_idx = date_to_ext.get(end_d)
             if s_idx is not None and e_idx is not None and e_idx >= s_idx:
-                pos = DayLock(prev.WorkerID, s_idx, e_idx, resource_id=prev.ResourceID)
+                pos = DayLock(prev.worker_ids, s_idx, e_idx, resource_id=prev.ResourceID)
                 # 手動タスクはユーザーの配置を再計算で移動・消去しない。
                 if prev.IsLocked or t.ProductProcessID is None:
                     dtask.lock = pos

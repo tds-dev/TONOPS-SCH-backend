@@ -2,7 +2,7 @@
 
 `generate_tasks` はオーダーの製品に直接登録された工程をT_Tasksへ展開する。
 設備候補・所要時間・工程間の待ち時間は、保存せず利用時に製品マスタから組み立てる。
-タスクは作業名・表示順・生成元工程・必要な役割を保存し、段取り替えは工程IDで判定する。
+タスクは作業名・表示順・生成元工程・必要な役割と担当者数を保存し、段取り替えは工程IDで判定する。
 """
 from typing import Any
 
@@ -10,11 +10,12 @@ from fastapi import HTTPException, status
 from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.orm import Session
 
+from app.engine.solve import refresh_day_plan_evaluation
 from app.models.masters import Product, ProductProcess
 from app.models.transactions import (
     RUN_STATUS_RUNNING, Order, Plan, PlanAssignment, PlanKpi, PlanViolation, SolverRun, Task, WorkActual,
 )
-from app.services.plan_validation import lock_plan_location
+from app.services.plan_validation import affected_day_draft_plans, lock_plan_location
 from app.services.product_validation import _integer, validate_worker_role
 
 
@@ -51,8 +52,9 @@ def _create_tasks_for_processes(
         task = Task(
             OrderID=order.OrderID,
             ProductProcessID=process.ProductProcessID,
-            # 工程の役割は生成時点で複写し、後日のマスタ変更を既存タスクへ波及させない。
+            # 工程の役割と人数は生成時点で複写し、後日のマスタ変更を既存タスクへ波及させない。
             RequiredWorkerRoleID=process.DefaultWorkerRoleID,
+            RequiredWorkerCount=process.DefaultWorkerCount,
             TaskName=process.ProcessName,
             Sequence=seq,
             CreatedBy=user,
@@ -190,15 +192,21 @@ def write_task(db: Session, original: Task | None, values: dict[str, Any], user:
     order_id = values.get("OrderID", original.OrderID if original is not None else None)
     if original is not None and order_id != original.OrderID:
         raise HTTPException(422, "タスクの所属オーダーは変更できません。")
+    # 既存タスクの人数更新は、計画の保存と同様に拠点→オーダーの順でロックする。
+    if original is not None and "RequiredWorkerCount" in values:
+        location_id = db.scalar(select(Order.LocationID).where(Order.OrderID == order_id))
+        if location_id is not None:
+            lock_plan_location(db, location_id)
     order = _task_order(db, order_id, original)
     if original is not None:
         # 工程との紐付けを後から外して手動タスクに変更する操作を防ぐ。
         if values.get("ProductProcessID", original.ProductProcessID) != original.ProductProcessID:
             raise HTTPException(422, "タスクの生成元工程は変更できません。")
         if original.ProductProcessID is not None and any(
-            key != "RequiredWorkerRoleID" and value != getattr(original, key) for key, value in values.items()
+            key not in {"RequiredWorkerRoleID", "RequiredWorkerCount"} and value != getattr(original, key)
+            for key, value in values.items()
         ):
-            raise HTTPException(409, "工程から生成したタスクは役割のみ変更できます。")
+            raise HTTPException(409, "工程から生成したタスクは役割と必要担当者数のみ変更できます。")
 
     if original is None or "TaskName" in values:
         name = (values.get("TaskName") or "").strip()
@@ -214,6 +222,9 @@ def write_task(db: Session, original: Task | None, values: dict[str, Any], user:
             raise HTTPException(422, "オーダーの製品に属する工程を指定してください。")
         if original is None:
             values.setdefault("RequiredWorkerRoleID", process.DefaultWorkerRoleID)
+            values.setdefault("RequiredWorkerCount", process.DefaultWorkerCount)
+    if "RequiredWorkerCount" in values:
+        _integer(values["RequiredWorkerCount"], "必要担当者数", 1)
     validate_worker_role(db, order.LocationID, values.get("RequiredWorkerRoleID"))
 
     # 従来のAPIから順番を省略して登録する場合も、表示順が重ならないよう末尾に追加する。
@@ -230,7 +241,15 @@ def write_task(db: Session, original: Task | None, values: dict[str, Any], user:
         db.add(task)
         return task
 
+    # 人数だけ変更した後も、該当する下書きの課題一覧に古い不足人数を残さない。
+    plans = []
+    if values.get("RequiredWorkerCount", original.RequiredWorkerCount) != original.RequiredWorkerCount:
+        plans = affected_day_draft_plans(db, order.LocationID, task_id=original.TaskID)
     for key, value in values.items():
         setattr(original, key, value)
     original.UpdatedBy = user
+    if plans:
+        db.flush()
+        for plan in plans:
+            refresh_day_plan_evaluation(db, plan, user)
     return original

@@ -299,8 +299,7 @@ def seed_demo(db: Session, now: datetime | None = None) -> dict[str, int]:
         duration = option_duration(process.SetupMinutes, process.FixedMinutes, process.ProcessingMinutes, order.Quantity)
         db.add(t.PlanAssignment(
             PlanID=plan.PlanID, TaskID=task.TaskID, ResourceID=resource.ResourceID,
-            # 必須列を満たす仮の担当者。通常の計算・配置・コピー処理へは接続しない。
-            WorkerID=workers[process.SequenceNumber - 1].WorkerID,
+            worker_ids=(workers[process.SequenceNumber - 1].WorkerID,),
             StartAt=start + timedelta(minutes=minute), EndAt=start + timedelta(minutes=minute + duration),
             SetupMinutes=setup, IsLocked=False, Source="IMPORT", CreatedBy=USER,
         ))

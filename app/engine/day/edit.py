@@ -22,6 +22,7 @@ class DayChange:
     end_day: int | None = None  # 稼働日インデックス（閉区間）。None = 所要稼働日数を維持
     lock: bool | None = None
     remove: bool = False
+    worker_ids: tuple[int, ...] | None = None  # 省略時は単一IDの旧リクエストにも対応
 
 
 # 日単位割付の変更を適用した新しい割付リストを返す。
@@ -51,8 +52,27 @@ def apply_day_changes(
             del by_task[c.task_id]
             continue
 
+        if c.worker_ids is not None and c.worker_id is not None:
+            errors.append(f"{name} の担当者指定が重複しています")
+            continue
+        ids = c.worker_ids
+        if c.worker_id is not None:
+            # 単一IDで既存割付を変更する旧クライアントから、他の担当者が消えないようにする。
+            ids = (c.worker_id,) + (cur.worker_ids[1:] if cur else ())
+        if ids is not None:
+            if not ids or len(set(ids)) != len(ids):
+                errors.append(f"{name} には重複のない作業者を1人以上指定してください")
+                continue
+            if any(wid not in problem.workers for wid in ids):
+                errors.append(f"{name} に指定された作業者が存在しません")
+                continue
+            ids = tuple(sorted(ids))
+            if task and len(ids) > task.required_worker_count and (cur is None or ids != cur.worker_ids):
+                errors.append(f"{name} の担当者は必要人数（{task.required_worker_count}人）以内で指定してください")
+                continue
+
         moving = (
-            c.worker_id is not None
+            ids is not None
             or c.resource_id is not None
             or c.start_day is not None
             or c.end_day is not None
@@ -61,11 +81,8 @@ def apply_day_changes(
             if task is None:
                 errors.append(f"{name} はこの計画の対象外です")
                 continue
-            if c.worker_id is None or c.start_day is None:
+            if ids is None or c.start_day is None:
                 errors.append(f"{name} を配置するには作業者と作業日が必要です")
-                continue
-            if c.worker_id not in problem.workers:
-                errors.append(f"{name} に指定された作業者が存在しません")
                 continue
             if task.requires_resource and c.resource_id is None:
                 errors.append(f"{name} を配置するにはリソースの指定が必要です")
@@ -82,15 +99,11 @@ def apply_day_changes(
                 end=end_day,
                 setup=0,
                 locked=lock_moved,
-                worker_id=c.worker_id,
+                worker_ids=ids,
             )
         else:
             if cur.locked and moving and c.lock is not False:
                 errors.append(f"{name} はロックされています。先にロックを解除してください")
-                continue
-            wid = c.worker_id if c.worker_id is not None else cur.worker_id
-            if wid is not None and wid not in problem.workers:
-                errors.append(f"{name} に指定された作業者が存在しません")
                 continue
             rid = c.resource_id if c.resource_id is not None else cur.resource_id
             if rid is not None and rid not in problem.resources:
@@ -102,7 +115,7 @@ def apply_day_changes(
             else:
                 span = (task.duration_days - 1) if task is not None else (cur.end - cur.start)
                 end_day = start_day + span
-            new = replace(cur, resource_id=rid, worker_id=wid, start=start_day, end=end_day, setup=0)
+            new = replace(cur, resource_id=rid, worker_ids=ids if ids is not None else cur.worker_ids, start=start_day, end=end_day, setup=0)
             if moving:
                 new.locked = lock_moved or cur.locked
 
@@ -119,7 +132,11 @@ def apply_day_changes(
 
 def _key(v: Violation) -> tuple:
     # 日上限超過は作業者・リソース・日付ごとにメッセージ単位で区別し、悪化・新規超過を確実に検出する。
-    if v.code in {"DAILY_CAPACITY_EXCEEDED", "RESOURCE_DAILY_QTY_EXCEEDED", "RESOURCE_CAPACITY_EXCEEDED"} or v.task_id is None:
+    if v.code in {
+        "DAILY_CAPACITY_EXCEEDED", "RESOURCE_DAILY_QTY_EXCEEDED", "RESOURCE_CAPACITY_EXCEEDED",
+        "NOT_ELIGIBLE", "RESOURCE_WORKER_MISMATCH", "OUTSIDE_CALENDAR", "MAX_HOLIDAYS_AFTER",
+        "WORKER_SHORTAGE",
+    } or v.task_id is None:
         return (v.severity, v.code, v.task_id, v.message)
     return (v.severity, v.code, v.task_id, "")
 

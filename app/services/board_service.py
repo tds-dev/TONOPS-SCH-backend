@@ -6,7 +6,9 @@
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 
+from fastapi import HTTPException, status
 from sqlalchemy import false, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -29,9 +31,10 @@ from app.models.masters import (
     WorkerProcessGroupSkillMap,
     WorkerSkillMap,
 )
-from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanViolation, Task
+from app.models.transactions import Order, Plan, PlanAssignment, PlanKpi, PlanOrderRemark, PlanViolation, Task
 from app.schemas.base import coerce
 from app.services.plan_lifecycle import blocks_plan_approval
+from app.services.plan_validation import validate_plan_remarks
 from app.services.task_display_service import TaskDisplay, load_task_display
 from app.services.worktime import gaps
 
@@ -184,10 +187,19 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
         for p in db.scalars(select(Product).where(Product.ProductID.in_(list(product_ids) or [-1])))
     }
 
-    # ---- イベント（作業者ガント表示用）
+    def worker_fields(row: PlanAssignment) -> dict:
+        """ボードと一覧で担当者の並びと表示名を揃える。"""
+        ids = row.worker_ids
+        names = [problem.workers[wid].name if wid in problem.workers else f"#{wid}" for wid in ids]
+        return {
+            "workerId": ids[0] if ids else None, "workerIds": list(ids),
+            "workerName": "、".join(names) or None, "workerNames": names,
+        }
+
+    # 1割付を1イベントとして返し、ガント描画時に担当者全員の行へ展開する。
     events = []
-    for a in sorted(assign_rows, key=lambda x: (x.WorkerID or 0, x.StartAt, x.TaskID)):
-        if a.WorkerID is None or a.WorkerID not in problem.workers:
+    for a in sorted(assign_rows, key=lambda x: (x.worker_ids, x.StartAt, x.TaskID)):
+        if not a.worker_ids:
             continue
         if not (a.StartAt < end and a.EndAt > start):
             continue
@@ -199,14 +211,14 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             continue
         raw_order = order_rows.get(dorder.id)
         prod = product_map.get(dorder.product_id) if dorder.product_id is not None else None
-        worker = problem.workers[a.WorkerID]
         res_obj = problem.resources.get(a.ResourceID) if a.ResourceID is not None else None
         qty_val = coerce(raw_order.Quantity) if raw_order else None
         events.append({
             "id": a.AssignmentID,
-            "resource": a.WorkerID,
-            "workerId": a.WorkerID,
-            "workerName": worker.name,
+            "resource": a.worker_ids[0],
+            **worker_fields(a),
+            "requiredWorkerCount": task.required_worker_count,
+            "eligibleWorkerIds": task.eligible_worker_ids,
             "resourceId": a.ResourceID,
             "resourceName": res_obj.name if res_obj else None,
             "requiresResource": task.requires_resource,
@@ -267,6 +279,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "productName": product.ProductName if product else None,
             "manualOnly": task.product_process_id is None,
             "durations": {str(wid): task.duration_days for wid in task.eligible_worker_ids},
+            "requiredWorkerCount": task.required_worker_count,
             "requiresResource": task.requires_resource,
             "eligibleResourceIds": task.eligible_resource_ids,
             "deadLine": _local(ship_at, tz) if ship_at else None,
@@ -310,6 +323,11 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
 
     assignments = day_assignments_from_rows(problem, assign_rows)
     delays = shipment_delays(problem, assignments)
+    # 計画×オーダー単位のボード備考を一括取得し、各オーダー行へ紐づける。
+    plan_order_remarks = {
+        r.OrderID: r.Remarks
+        for r in db.scalars(select(PlanOrderRemark).where(PlanOrderRemark.PlanID == plan.PlanID))
+    }
 
     daily_orders = []
     # WBS番号が未設定（NULL）のオーダーは末尾に並べてNone比較のTypeErrorを防ぐ。
@@ -342,10 +360,11 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                     if s_idx is not None and task.standard_day_idx is not None
                     else None
                 )
-                wname = problem.workers[a.WorkerID].name if a.WorkerID in problem.workers else None
+                team = worker_fields(a)
                 res_obj = problem.resources.get(a.ResourceID) if a.ResourceID is not None else None
-                if wname and wname not in worker_names_ordered:
-                    worker_names_ordered.append(wname)
+                for name in team["workerNames"]:
+                    if name not in worker_names_ordered:
+                        worker_names_ordered.append(name)
                 end_disp_date = (
                     (a.EndAt - timedelta(seconds=1)).date()
                     if a.EndAt.time() == time(0, 0)
@@ -354,8 +373,8 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                 cells[col_key] = {
                     "taskId": task.id,
                     "assignmentId": a.AssignmentID,
-                    "workerId": a.WorkerID,
-                    "workerName": wname,
+                    **team,
+                    "requiredWorkerCount": task.required_worker_count,
                     "resourceId": a.ResourceID,
                     "resourceName": res_obj.name if res_obj else None,
                     "requiresResource": task.requires_resource,
@@ -374,8 +393,8 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
                 cells[col_key] = {
                     "taskId": task.id,
                     "assignmentId": None,
-                    "workerId": None,
-                    "workerName": None,
+                    "workerId": None, "workerIds": [], "workerNames": [],
+                    "workerName": None, "requiredWorkerCount": task.required_worker_count,
                     "resourceId": None,
                     "resourceName": None,
                     "requiresResource": task.requires_resource,
@@ -405,6 +424,7 @@ def _build_day_board(db: Session, plan: Plan, start: datetime, end: datetime, tz
             "shippingWeekday": DAY_NAMES[weekday_number(ship_d)] if ship_d else "",
             "late": dorder.id in delays,
             "workerSummary": " / ".join(worker_names_ordered),
+            "planRemarks": plan_order_remarks.get(dorder.id),
             "cells": cells,
         })
 
@@ -677,3 +697,45 @@ def build_board(
         "issues": _board_issues(issues, assigned, task_display),
         "kpis": kpis,
     }
+
+
+# 計画×オーダー単位の備考を登録・更新・削除する（空欄時は行を削除して不要な空行を残さない）。
+def save_plan_order_remark(
+    db: Session, plan: Plan, order_id: int, remarks: str | None, user: str
+) -> str | None:
+    if plan.Status != "DRAFT":
+        raise HTTPException(status.HTTP_409_CONFLICT, "下書きの計画のみ備考を編集できます。")
+    order = db.get(Order, order_id)
+    if order is None or order.DeleteFlag or order.LocationID != plan.LocationID:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "対象のオーダーが見つかりません。")
+    cleaned = validate_plan_remarks(remarks)
+    existing = db.scalar(
+        select(PlanOrderRemark).where(
+            PlanOrderRemark.PlanID == plan.PlanID,
+            PlanOrderRemark.OrderID == order_id,
+        )
+    )
+    try:
+        if cleaned is None:
+            if existing is not None:
+                db.delete(existing)
+        elif existing is not None:
+            existing.Remarks = cleaned
+            existing.UpdatedBy = user
+        else:
+            db.add(
+                PlanOrderRemark(
+                    PlanID=plan.PlanID,
+                    OrderID=order_id,
+                    Remarks=cleaned,
+                    CreatedBy=user,
+                )
+            )
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "備考の保存が競合しました。画面を再読込してからやり直してください。",
+        ) from None
+    return cleaned

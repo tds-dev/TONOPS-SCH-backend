@@ -55,6 +55,8 @@ class Slot:
     resource_id: int | None
     start: datetime
     end: datetime
+    # 代表者以外だけが変わる日単位計画も差分として扱う。
+    worker_ids: tuple[int, ...] = ()
 
 
 @dataclass
@@ -76,7 +78,7 @@ def assignment_diff(a: dict[int, Slot], b: dict[int, Slot]) -> list[SlotChange]:
             out.append(SlotChange(tid, "ADDED", None, sb, None))
         elif sb is None:
             out.append(SlotChange(tid, "REMOVED", sa, None, None))
-        elif sa.resource_id != sb.resource_id:
+        elif sa.resource_id != sb.resource_id or sa.worker_ids != sb.worker_ids:
             out.append(SlotChange(tid, "RESOURCE", sa, sb, int((sb.start - sa.start).total_seconds() // 60)))
         elif sa.start != sb.start or sa.end != sb.end:
             out.append(SlotChange(tid, "MOVED", sa, sb, int((sb.start - sa.start).total_seconds() // 60)))

@@ -30,6 +30,7 @@ from app.models.transactions import (  # noqa: F401
     OrderWorker,
     Plan,
     PlanAssignment,
+    PlanAssignmentWorker,
     PlanKpi,
     PlanOrderRemark,
     PlanViolation,
